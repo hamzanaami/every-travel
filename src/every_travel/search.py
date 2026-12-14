@@ -135,6 +135,9 @@ class SearchEngine:
         warnings: list[str] = []
         if any(s.skipped_by_quota or s.errors for s in provider_stats):
             warnings.append("Some provider queries were skipped (quota) or failed; results may be incomplete.")
+        for s in provider_stats:
+            if s.last_error:
+                warnings.append(f"Provider {s.provider}: {s.last_error}")
         if truncated:
             warnings.append(
                 f"Route enumeration stopped at {request.max_routes} candidates; some options may be missing."
@@ -210,11 +213,18 @@ class SearchEngine:
             nonlocal rejected
             last = path[-1]
             if last.destination in dest_ids:
-                yield Route(legs=tuple(path), connections=tuple(conns))
+                if last.ends_ticket:
+                    yield Route(legs=tuple(path), connections=tuple(conns))
                 return
-            if len(path) >= request.max_legs:
+            mid_ticket = not last.ends_ticket
+            if len(path) >= request.max_legs and not mid_ticket:
                 return
             for nxt in by_origin.get(last.destination, ()):
+                # A multi-leg ticket (e.g. one Duffel offer) is priced as a whole: ride it in full,
+                # and never board it mid-way.
+                allowed = nxt.continues_ticket(last) if mid_ticket else nxt.starts_ticket
+                if not allowed:
+                    continue
                 if nxt.destination in visited or nxt.destination in origin_ids:
                     continue
                 if nxt.currency != last.currency:  # no FX conversion yet: never mix currencies
@@ -230,7 +240,7 @@ class SearchEngine:
         starts = (
             leg
             for leg in sorted(legs, key=lambda leg: leg.depart.astimezone(dt.UTC))
-            if leg.origin in origin_ids and leg.destination not in origin_ids
+            if leg.starts_ticket and leg.origin in origin_ids and leg.destination not in origin_ids
         )
         candidates = itertools.chain.from_iterable(
             extend([s], [], {s.origin, s.destination}) for s in starts

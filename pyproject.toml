@@ -5,13 +5,16 @@ description = "Multi-modal travel route optimizer that explores alternative orig
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "httpx>=0.27,<1",
     "pydantic>=2.7,<3",
+    "python-dotenv>=1.0",
     # IANA timezone database for zoneinfo (Windows ships none).
     "tzdata>=2024.1",
 ]
 
 [project.scripts]
 every-travel = "every_travel.cli:main"
+every-travel-duffel-smoke = "every_travel.smoke:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]

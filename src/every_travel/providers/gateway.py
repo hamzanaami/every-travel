@@ -39,6 +39,7 @@ class ProviderGateway:
         self.skipped_by_quota = 0
         self.errors = 0
         self.legs = 0
+        self.last_error: str | None = None
 
     @property
     def name(self) -> str:
@@ -52,6 +53,7 @@ class ProviderGateway:
             skipped_by_quota=self.skipped_by_quota,
             errors=self.errors,
             legs=self.legs,
+            last_error=self.last_error,
         )
 
     async def search_legs(self, origin: Node, destination: Node, date: dt.date) -> list[Leg]:
@@ -76,11 +78,13 @@ class ProviderGateway:
         try:
             async with self._semaphore:
                 legs = await self.provider.search_legs(origin, destination, date)
-        except QuotaExceeded:
+        except QuotaExceeded as exc:
             self.skipped_by_quota += 1
+            self.last_error = str(exc) or "quota exceeded"
             legs = []
-        except (ProviderError, TimeoutError):
+        except (ProviderError, TimeoutError) as exc:
             self.errors += 1
+            self.last_error = str(exc) or type(exc).__name__
             legs = []
         except asyncio.CancelledError:
             future.cancel()

@@ -1,0 +1,85 @@
+{
+  "data": {
+    "id": "orq_fixture_0001",
+    "live_mode": false,
+    "slices": [{"origin": {"iata_code": "ORY"}, "destination": {"iata_code": "CMN"}, "departure_date": "2027-01-15"}],
+    "offers": [
+      {
+        "id": "off_direct",
+        "live_mode": false,
+        "total_amount": "120.50",
+        "total_currency": "EUR",
+        "expires_at": "2027-01-01T10:30:00.000Z",
+        "owner": {"name": "Duffel Airways", "iata_code": "ZZ"},
+        "slices": [
+          {
+            "segments": [
+              {
+                "origin": {"iata_code": "ORY", "time_zone": "Europe/Paris"},
+                "destination": {"iata_code": "CMN", "time_zone": "Africa/Casablanca"},
+                "departing_at": "2027-01-15T18:30:00",
+                "arriving_at": "2027-01-15T20:30:00",
+                "duration": "PT3H00M",
+                "marketing_carrier": {"name": "Duffel Airways", "iata_code": "ZZ"},
+                "operating_carrier": {"name": "Duffel Airways", "iata_code": "ZZ"},
+                "marketing_carrier_flight_number": "101"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "off_via_mad",
+        "live_mode": false,
+        "total_amount": "89.00",
+        "total_currency": "EUR",
+        "owner": {"name": "Duffel Airways", "iata_code": "ZZ"},
+        "slices": [
+          {
+            "segments": [
+              {
+                "origin": {"iata_code": "ORY", "time_zone": "Europe/Paris"},
+                "destination": {"iata_code": "MAD", "time_zone": "Europe/Madrid"},
+                "departing_at": "2027-01-15T07:00:00",
+                "arriving_at": "2027-01-15T09:05:00",
+                "marketing_carrier": {"name": "Duffel Airways", "iata_code": "ZZ"},
+                "marketing_carrier_flight_number": "201"
+              },
+              {
+                "origin": {"iata_code": "MAD", "time_zone": "Europe/Madrid"},
+                "destination": {"iata_code": "CMN", "time_zone": "Africa/Casablanca"},
+                "departing_at": "2027-01-15T10:00:00",
+                "arriving_at": "2027-01-15T10:20:00",
+                "marketing_carrier": {"name": "Duffel Airways", "iata_code": "ZZ"},
+                "marketing_carrier_flight_number": "202"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "off_wrong_airport",
+        "total_amount": "50.00",
+        "total_currency": "EUR",
+        "slices": [
+          {
+            "segments": [
+              {
+                "origin": {"iata_code": "CDG", "time_zone": "Europe/Paris"},
+                "destination": {"iata_code": "CMN", "time_zone": "Africa/Casablanca"},
+                "departing_at": "2027-01-15T12:00:00",
+                "arriving_at": "2027-01-15T14:00:00"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "off_malformed",
+        "total_amount": "not-a-number",
+        "total_currency": "EUR",
+        "slices": []
+      }
+    ]
+  }
+}

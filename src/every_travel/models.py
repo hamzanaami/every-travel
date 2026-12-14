@@ -54,6 +54,7 @@ class Node(_Frozen):
     lon: float = Field(ge=-180, le=180)
     city_group: str = Field(description="Metro area code, e.g. PAR groups Gare du Nord, CDG and ORY.")
     timezone: str = Field(description="IANA timezone, e.g. Europe/Paris.")
+    iata: str | None = Field(default=None, description="IATA code for airports, used by flight APIs.")
 
 
 class Leg(_Frozen):
@@ -74,12 +75,23 @@ class Leg(_Frozen):
         description="Legs sharing a ticket_id (same provider) are one booking with a protected "
         "connection. None means this leg is its own ticket.",
     )
+    ticket_seq: int = Field(default=0, ge=0, description="Position of this leg within its ticket.")
+    ticket_legs: int = Field(
+        default=1,
+        ge=1,
+        description="Number of legs in the ticket. A multi-leg ticket is priced as a whole (price on "
+        "its first leg, 0 on the others) and must be used in full, in order.",
+    )
     fare_is_estimate: bool = False
 
     @model_validator(mode="after")
     def _check(self) -> Leg:
         if self.origin == self.destination:
             raise ValueError("leg origin and destination must differ")
+        if self.ticket_seq >= self.ticket_legs:
+            raise ValueError("ticket_seq must be lower than ticket_legs")
+        if self.ticket_legs > 1 and self.ticket_id is None:
+            raise ValueError("a multi-leg ticket needs a ticket_id")
         if elapsed(self.depart, self.arrive) <= dt.timedelta(0):
             raise ValueError("leg must arrive after it departs")
         return self
@@ -91,6 +103,18 @@ class Leg(_Frozen):
     @property
     def ticket_key(self) -> tuple[str, str]:
         return (self.provider, self.ticket_id or f"leg:{self.id}")
+
+    @property
+    def starts_ticket(self) -> bool:
+        return self.ticket_seq == 0
+
+    @property
+    def ends_ticket(self) -> bool:
+        return self.ticket_seq == self.ticket_legs - 1
+
+    def continues_ticket(self, prev: Leg) -> bool:
+        """True if this leg is the next leg of ``prev``'s multi-leg ticket."""
+        return self.ticket_key == prev.ticket_key and self.ticket_seq == prev.ticket_seq + 1
 
 
 class ConnectionKind(StrEnum):
@@ -119,6 +143,12 @@ class Route(_Frozen):
                 raise ValueError(f"legs {a.id} and {b.id} do not meet at the same node")
             if elapsed(a.arrive, b.depart) < dt.timedelta(0):
                 raise ValueError(f"leg {b.id} departs before {a.id} arrives")
+            if not a.ends_ticket and not b.continues_ticket(a):
+                raise ValueError(f"leg {a.id} is part of a multi-leg ticket that must be used in full")
+            if a.ends_ticket and not b.starts_ticket:
+                raise ValueError(f"leg {b.id} cannot be boarded mid-ticket")
+        if not self.legs[0].starts_ticket or not self.legs[-1].ends_ticket:
+            raise ValueError("a route must start and end on whole tickets")
         if len({leg.currency for leg in self.legs}) != 1:
             raise ValueError("all legs of a route must share one currency")
         if self.connections and len(self.connections) != len(self.legs) - 1:
@@ -222,6 +252,7 @@ class ProviderStats(_Frozen):
     skipped_by_quota: int = 0
     errors: int = 0
     legs: int = 0
+    last_error: str | None = None
 
 
 class SearchStats(_Frozen):

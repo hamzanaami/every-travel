@@ -32,15 +32,15 @@ CASABLANCA = "Africa/Casablanca"
 NODES: tuple[Node, ...] = (
     Node(id="PAR_NORD", name="Paris Gare du Nord", kind=NodeKind.STATION, lat=48.8809, lon=2.3553, city_group="PAR", timezone=PARIS),
     Node(id="PAR_BERCY", name="Paris Bercy Seine bus station", kind=NodeKind.BUS_STATION, lat=48.8386, lon=2.3826, city_group="PAR", timezone=PARIS),
-    Node(id="CDG", name="Paris Charles de Gaulle", kind=NodeKind.AIRPORT, lat=49.0097, lon=2.5479, city_group="PAR", timezone=PARIS),
-    Node(id="ORY", name="Paris Orly", kind=NodeKind.AIRPORT, lat=48.7262, lon=2.3652, city_group="PAR", timezone=PARIS),
+    Node(id="CDG", iata="CDG", name="Paris Charles de Gaulle", kind=NodeKind.AIRPORT, lat=49.0097, lon=2.5479, city_group="PAR", timezone=PARIS),
+    Node(id="ORY", iata="ORY", name="Paris Orly", kind=NodeKind.AIRPORT, lat=48.7262, lon=2.3652, city_group="PAR", timezone=PARIS),
     Node(id="LIL_EUR", name="Lille Europe", kind=NodeKind.STATION, lat=50.6392, lon=3.0755, city_group="LIL", timezone=PARIS),
-    Node(id="LIL", name="Lille Lesquin airport", kind=NodeKind.AIRPORT, lat=50.5633, lon=3.0869, city_group="LIL", timezone=PARIS),
+    Node(id="LIL", iata="LIL", name="Lille Lesquin airport", kind=NodeKind.AIRPORT, lat=50.5633, lon=3.0869, city_group="LIL", timezone=PARIS),
     Node(id="BRU_MIDI", name="Bruxelles-Midi", kind=NodeKind.STATION, lat=50.8357, lon=4.3363, city_group="BRU", timezone=BRUSSELS),
-    Node(id="BRU", name="Brussels Airport", kind=NodeKind.AIRPORT, lat=50.9010, lon=4.4844, city_group="BRU", timezone=BRUSSELS),
-    Node(id="CRL", name="Brussels South Charleroi", kind=NodeKind.AIRPORT, lat=50.4592, lon=4.4538, city_group="BRU", timezone=BRUSSELS),
-    Node(id="AMS", name="Amsterdam Schiphol", kind=NodeKind.AIRPORT, lat=52.3105, lon=4.7683, city_group="AMS", timezone=AMSTERDAM),
-    Node(id="CMN", name="Casablanca Mohammed V", kind=NodeKind.AIRPORT, lat=33.3675, lon=-7.5898, city_group="CAS", timezone=CASABLANCA),
+    Node(id="BRU", iata="BRU", name="Brussels Airport", kind=NodeKind.AIRPORT, lat=50.9010, lon=4.4844, city_group="BRU", timezone=BRUSSELS),
+    Node(id="CRL", iata="CRL", name="Brussels South Charleroi", kind=NodeKind.AIRPORT, lat=50.4592, lon=4.4538, city_group="BRU", timezone=BRUSSELS),
+    Node(id="AMS", iata="AMS", name="Amsterdam Schiphol", kind=NodeKind.AIRPORT, lat=52.3105, lon=4.7683, city_group="AMS", timezone=AMSTERDAM),
+    Node(id="CMN", iata="CMN", name="Casablanca Mohammed V", kind=NodeKind.AIRPORT, lat=33.3675, lon=-7.5898, city_group="CAS", timezone=CASABLANCA),
 )
 
 # Typical fastest reach time (minutes) from a city group to nodes outside it.
@@ -80,13 +80,18 @@ _TIMETABLE: tuple[tuple[str, str, str, Mode, str, str, int, str, bool], ...] = (
 
 
 class MockProvider:
-    """In-memory provider over the fixed timetable above. Records calls for cache/quota tests."""
+    """In-memory provider over the fixed timetable above. Records calls for cache/quota tests.
+
+    With `include_flights=False` it serves only nodes and ground legs, so a real flight provider
+    (Duffel) can supply the flights.
+    """
 
     name = "mock"
     modes = frozenset(Mode)
 
-    def __init__(self) -> None:
+    def __init__(self, *, include_flights: bool = True) -> None:
         self._nodes = {n.id: n for n in NODES}
+        self.include_flights = include_flights
         self.calls: list[tuple[str, str, dt.date]] = []
 
     def supports(self, origin: Node, destination: Node) -> bool:
@@ -107,6 +112,8 @@ class MockProvider:
         legs = []
         for lid, o, d, mode, carrier, dep, minutes, price, estimate in _TIMETABLE:
             if (o, d) != (origin.id, destination.id):
+                continue
+            if mode is Mode.FLIGHT and not self.include_flights:
                 continue
             hour, minute = (int(x) for x in dep.split(":"))
             depart = dt.datetime.combine(date, dt.time(hour, minute), tzinfo=ZoneInfo(origin.timezone))

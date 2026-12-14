@@ -139,6 +139,51 @@ async def test_route_cap_truncates_and_warns():
     assert not any("stopped" in w for w in full.warnings)
 
 
+async def test_multi_leg_tickets_are_never_split_or_boarded_midway():
+    """Segments of one priced offer must be used together; other legs can't join mid-ticket."""
+    from decimal import Decimal
+
+    from every_travel.models import Leg
+
+    def leg(lid, o, d, dep, arr, price, ticket=None, seq=0, n=1):
+        tz = dt.timezone.utc
+        return Leg(
+            id=lid, origin=o, destination=d, mode=Mode.FLIGHT, carrier="c",
+            depart=dt.datetime(2027, 1, 15, *dep, tzinfo=tz), arrive=dt.datetime(2027, 1, 15, *arr, tzinfo=tz),
+            price=Decimal(price), currency="EUR", provider="t", ticket_id=ticket, ticket_seq=seq, ticket_legs=n,
+        )
+
+    offer = [leg("o1", "ORY", "MAD", (6, 0), (8, 0), "80", "OFF", 0, 2),
+             leg("o2", "MAD", "CMN", (9, 0), (10, 0), "0", "OFF", 1, 2)]
+    # A cheap separate ticket MAD->CMN that would be tempting to combine with the offer's first leg.
+    others = [leg("x", "MAD", "CMN", (12, 0), (13, 0), "5")]
+
+    class Fixed(MockProvider):
+        async def search_legs(self, origin, destination, date):
+            # Like Duffel: one ORY->CMN query returns every segment of every offer.
+            return offer + others if (origin.id, destination.id) == ("ORY", "CMN") else []
+
+    result = await SearchEngine([Fixed()]).search(SearchRequest(origin="PAR", destination="CAS", date=DATE))
+    used = [tuple(lg.id for lg in o.route.legs) for o in result.options]
+    assert ("o1", "o2") in used
+    assert all(u not in used for u in [("o1", "x"), ("o1",)])
+
+
+def test_route_validator_enforces_ticket_integrity():
+    from decimal import Decimal
+
+    from pydantic import ValidationError
+
+    from every_travel.models import Leg, Route
+
+    tz = dt.timezone.utc
+    a = Leg(id="a", origin="A", destination="B", mode=Mode.FLIGHT, carrier="c",
+            depart=dt.datetime(2027, 1, 15, 6, tzinfo=tz), arrive=dt.datetime(2027, 1, 15, 7, tzinfo=tz),
+            price=Decimal(1), currency="EUR", provider="t", ticket_id="T", ticket_seq=0, ticket_legs=2)
+    with pytest.raises(ValidationError, match="whole tickets"):
+        Route(legs=(a,))
+
+
 async def test_unknown_city_group():
     engine = SearchEngine([MockProvider()])
     with pytest.raises(ValueError, match="unknown origin"):

@@ -28,8 +28,10 @@ src/every_travel/
   providers/base.py    Provider protocol, ProviderError, QuotaExceeded
   providers/gateway.py ProviderGateway: cache, in-flight dedupe, call budget, concurrency, stats
   providers/mock.py    deterministic fake data for PAR -> CAS via LIL/BRU
-  cli.py               `every-travel PAR CAS 2027-01-15`
-tests/                 pytest, no network
+  providers/duffel.py  Duffel flight provider (httpx): offer requests -> Legs, 429/503 handling
+  cli.py               `every-travel PAR CAS 2027-01-15 [--duffel]`
+  smoke.py             `every-travel-duffel-smoke`: opt-in live Duffel check
+tests/                 pytest, no network (Duffel HTTP via httpx.MockTransport + fixtures/)
 tools/gemini-mcp/      separate uv project: the Gemini advisor MCP server
 ```
 
@@ -38,7 +40,9 @@ tools/gemini-mcp/      separate uv project: the Gemini advisor MCP server
 - **Node**: a station, bus station or airport. `city_group` ties together the nodes of one metro
   area (PAR = Gare du Nord, Bercy, CDG, ORY). Requests are made between city groups.
 - **Leg**: one timetabled, priced movement from one provider. Times are timezone-aware.
-  `price` is a `Decimal` with a currency. `ticket_id` groups legs sold as one booking.
+  `price` is a `Decimal` with a currency. `ticket_id` groups legs sold as one booking;
+  `ticket_seq` / `ticket_legs` give each leg's position in it. A multi-leg ticket (e.g. a Duffel
+  offer with a connection) carries its whole price on its first leg and 0 on the others.
   `fare_is_estimate` marks prices that are not real quotes.
 - **Route**: legs plus the `Connection` between each consecutive pair. A connection has a kind
   (protected or self-transfer), a gap, the minimum required and a tight flag. The Pareto criteria
@@ -72,7 +76,10 @@ destination's zone. This matters for real data too: the installed tzdata current
    station-to-station pair. Flights are queried per candidate pair, the way flight APIs work.
 3. **Stitching.** A depth-first search chains legs up to `max_legs`. Consecutive legs must meet at
    the same node, depart after the previous leg arrives, share a currency, and respect buffers.
-   Revisiting a node or returning to the origin group is not allowed.
+   Revisiting a node or returning to the origin group is not allowed. **Ticket integrity:** a
+   multi-leg ticket is ridden in full and in order, and no route boards one mid-way, because an
+   offer is priced as a whole (its second segment alone is not for sale at that price). The
+   `Route` validator enforces the same rule.
 4. **Self-transfer buffers** (`TransferBuffers`, all configurable per request):
    - same ticket (protected): 0 min, since the carrier's own minimum connection time applies;
    - separate tickets: ground -> ground 20 min, any -> flight 120 min, flight -> any 90 min (the
@@ -118,6 +125,40 @@ ticket, below the 120 min minimum.
   - stats.
 
   A shared cache (Redis) and a cross-process rate limiter come with multiple workers.
+- The gateway records the last provider error, and the search result shows it as a warning, so a
+  rejected token doesn't look like "no flights found".
+
+## Duffel flight provider
+
+Checked against Duffel's docs in December 2026: `POST /air/offer_requests?return_offers=true&supplier_timeout=20000`,
+headers `Authorization: Bearer`, `Duffel-Version: v2`, `Accept`/`Content-Type: application/json`,
+`Accept-Encoding: gzip`. Errors come as `errors[]` with `type`, `code`, `title`, `message`.
+The rate limit is reported in `ratelimit-limit` / `ratelimit-remaining` / `ratelimit-reset` (an HTTP
+date), with 429 `rate_limit_exceeded` when exceeded. Test tokens start with `duffel_test_` and return
+the fake airline Duffel Airways (ZZ).
+
+- **Scope:** flights only, airport to airport (`supports()` needs two airports with `iata` in
+  different city groups), one-way, one adult, economy, `max_connections=1`. Nodes and ground legs
+  still come from the mock catalog (`MockProvider(include_flights=False)`).
+- **Mapping:** one offer = one ticket. Each segment becomes a `Leg` with `ticket_id` = offer id.
+  Offers that start or end at a different airport from the one requested, or that fail to parse,
+  are skipped. Only the 50 cheapest offers per pair are kept. I deliberately don't Pareto-prune per
+  pair, because departure time decides which positioning legs connect.
+- **Times:** the docs' samples show segment `departing_at` / `arriving_at` without an offset, next to
+  each airport's `time_zone`. They are treated as local airport times. **This is an assumption the
+  docs don't state; the first live test-mode call should confirm it.**
+- **Errors:**
+  - 401/403 raise `DuffelConfigError` (fix the token, don't retry).
+  - 429 waits until `ratelimit-reset` if that is at most 10 s away (up to 2 retries), otherwise
+    raises `QuotaExceeded`.
+  - 503/504 retry with backoff. Other statuses (including 502, which Duffel says not to retry)
+    raise `ProviderError`. httpx timeouts are set above Duffel's own supplier timeout.
+- **Cost control (look-to-book):** live Duffel charges for excess searches. So the CLI caps Duffel
+  at 30 calls per run and caches for 10 min (offers expire in 15-30 min). `supports()` keeps station
+  pairs off the API, and live tokens are refused unless `--allow-live` is passed.
+- **Token:** `DUFFEL_ACCESS_TOKEN` from the environment only (the CLI loads `.env`). Without it,
+  `--duffel` falls back to mock flights with a note. `every-travel-duffel-smoke` makes one real
+  test-mode request and skips when the token is missing.
 
 ## Data sources (checked December 2026)
 
@@ -199,3 +240,17 @@ Gemini is advisory only (see `CLAUDE.md`). Claude made each decision below.
   quota was used up. In that same pass I added a cap on route enumeration (`max_routes`), since the
   exhaustive DFS would be the first thing to break on real Duffel data. **Still owed:** a Gemini
   review of this diff once the quota resets.
+
+### 4. Duffel provider design (Milestone 2)
+
+- Planned consultation: caching and look-to-book awareness, and how to map multi-segment offers to
+  legs. **Not held.** The Gemini API key's free-tier daily quota (20 requests) was already used up,
+  with about 17 hours until reset, so there was no input and it changed nothing.
+- I decided alone, using Duffel's docs:
+  - one offer = one ticket, with ticket-integrity rules in the stitcher;
+  - offers cached 10 min, below their 15-30 min expiry;
+  - a per-run call budget;
+  - live tokens refused by default;
+  - 429 handled from `ratelimit-reset`.
+- **Still owed** once the quota resets: this design question and a `review_code` pass on the
+  Milestone 2 diff.

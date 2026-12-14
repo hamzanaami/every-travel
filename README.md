@@ -5,7 +5,7 @@ alternative origins and hubs (e.g. Paris → Casablanca via Lille), and returns 
 by cost, duration and transfer risk.
 
 Status: skeleton. Search, Pareto filtering and self-transfer rules work end to end on a mock
-provider; no real data source is wired yet. See [ARCHITECTURE.md](ARCHITECTURE.md).
+provider. Flights can come from Duffel (test mode) instead; trains and buses are still mock data. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Quick start (Python 3.12+, [uv](https://docs.astral.sh/uv/))
 
@@ -14,6 +14,21 @@ uv sync
 uv run every-travel PAR CAS 2027-01-15
 uv run pytest -q
 ```
+
+## Real flights from Duffel (optional)
+
+1. Create a **test** access token in the Duffel dashboard (it starts with `duffel_test_`; free, fake
+   airline "Duffel Airways").
+2. Put it in `.env` (copy `.env.example`; `.env` is git-ignored): `DUFFEL_ACCESS_TOKEN=duffel_test_...`
+3. Check it, then search:
+
+```powershell
+uv run every-travel-duffel-smoke
+uv run every-travel PAR CAS 2027-01-15 --duffel
+```
+
+Without the token, `--duffel` falls back to mock flights. Live tokens are refused unless you pass
+`--allow-live`, because live searches can cost money.
 
 ## Layout
 
