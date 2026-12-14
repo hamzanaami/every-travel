@@ -15,6 +15,18 @@ uv run every-travel PAR CAS 2027-01-15
 uv run pytest -q
 ```
 
+## Web app
+
+```powershell
+uv run every-travel-web            # http://127.0.0.1:8000
+uv run every-travel-web --duffel   # flights from Duffel test mode
+```
+
+Pick a city pair and a date and you get the labelled options, each with a step-by-step itinerary
+(local times, change times, separate-ticket warnings). A link like
+`http://127.0.0.1:8000/?from=PAR&to=CAS&date=2027-01-15` opens straight on a search. The JSON API
+behind it: `GET /api/places`, `POST /api/search`, `GET /api/health` (docs at `/docs`).
+
 ## Real flights from Duffel (optional)
 
 1. Create a **test** access token in the Duffel dashboard (it starts with `duffel_test_`; free, fake
@@ -33,6 +45,7 @@ Without the token, `--duffel` falls back to mock flights. Live tokens are refuse
 ## Layout
 
 - `src/every_travel/`: domain models, provider interface, mock provider, search engine, CLI.
+- `src/every_travel/web/`: FastAPI app and the static single-page UI (no build step).
 - `tests/`: unit tests (no network).
 - `tools/gemini-mcp/`: local MCP server that gives Claude Code a Gemini second opinion. See its README.
 - `ARCHITECTURE.md`: decisions, data-source reality, Gemini's input.

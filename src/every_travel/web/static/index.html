@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>every-travel</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <h1 class="brand">every<span>-</span>travel</h1>
+      <p class="tagline">Trains, buses and flights, combined. Starting from more than one place.</p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <form id="search" class="card search" novalidate>
+      <div class="fields">
+        <label class="field">
+          <span>From</span>
+          <select id="origin" name="origin" required></select>
+        </label>
+        <button type="button" id="swap" class="swap" aria-label="Swap origin and destination" title="Swap">&#8646;</button>
+        <label class="field">
+          <span>To</span>
+          <select id="destination" name="destination" required></select>
+        </label>
+        <label class="field">
+          <span>Date</span>
+          <input id="date" name="date" type="date" required>
+        </label>
+        <button type="submit" id="go" class="primary">Search</button>
+      </div>
+
+      <details class="advanced">
+        <summary>Options</summary>
+        <div class="adv-grid">
+          <label class="field">
+            <span>Travel to another hub for up to <output id="pos-out">3h</output></span>
+            <input id="positioning" type="range" min="0" max="360" step="15" value="180">
+          </label>
+          <label class="field">
+            <span>Most legs per trip</span>
+            <input id="max-legs" type="number" min="1" max="6" value="4">
+          </label>
+          <label class="field">
+            <span>My time is worth (per hour)</span>
+            <input id="vot" type="number" min="0" max="1000" step="1" value="15">
+          </label>
+          <label class="field">
+            <span>Penalty per self-transfer</span>
+            <input id="penalty" type="number" min="0" max="1000" step="1" value="0">
+          </label>
+        </div>
+        <p class="hint">The last two only choose which option is marked <em>Balanced</em>. They never hide an option.</p>
+      </details>
+    </form>
+
+    <div id="notes" class="notes" hidden></div>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <section id="results" class="results" aria-label="Route options"></section>
+    <section id="meta" class="meta" hidden></section>
+
+    <section class="explain card">
+      <h2>How options are chosen</h2>
+      <p>Every combination of legs that connects is compared on three things: <strong>price</strong>,
+        <strong>door-to-door time</strong> and <strong>self-transfers</strong> (changes between separate
+        tickets, where a delay can cost you the next ticket). An option is dropped only if another one is at least
+        as good on all three and better on one. What remains is labelled cheapest, fastest and balanced.</p>
+    </section>
+  </main>
+
+  <footer class="foot wrap">every-travel prototype. Check prices and times with the carrier before booking.</footer>
+</body>
+</html>

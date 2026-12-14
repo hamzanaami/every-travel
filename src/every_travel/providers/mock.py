@@ -18,6 +18,7 @@ What the data is built to show (with default buffers):
 
 from __future__ import annotations
 
+import collections
 import datetime as dt
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -42,6 +43,15 @@ NODES: tuple[Node, ...] = (
     Node(id="AMS", iata="AMS", name="Amsterdam Schiphol", kind=NodeKind.AIRPORT, lat=52.3105, lon=4.7683, city_group="AMS", timezone=AMSTERDAM),
     Node(id="CMN", iata="CMN", name="Casablanca Mohammed V", kind=NodeKind.AIRPORT, lat=33.3675, lon=-7.5898, city_group="CAS", timezone=CASABLANCA),
 )
+
+# Display names of the city groups.
+CITY_NAMES: dict[str, str] = {
+    "PAR": "Paris",
+    "LIL": "Lille",
+    "BRU": "Brussels",
+    "AMS": "Amsterdam",
+    "CAS": "Casablanca",
+}
 
 # Typical fastest reach time (minutes) from a city group to nodes outside it.
 REACH: dict[str, dict[str, int]] = {
@@ -92,7 +102,8 @@ class MockProvider:
     def __init__(self, *, include_flights: bool = True) -> None:
         self._nodes = {n.id: n for n in NODES}
         self.include_flights = include_flights
-        self.calls: list[tuple[str, str, dt.date]] = []
+        # Recent calls, for tests. Bounded: the web app keeps one provider for the process lifetime.
+        self.calls: collections.deque[tuple[str, str, dt.date]] = collections.deque(maxlen=1000)
 
     def supports(self, origin: Node, destination: Node) -> bool:
         return origin.id in self._nodes and destination.id in self._nodes

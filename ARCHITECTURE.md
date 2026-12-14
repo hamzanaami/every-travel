@@ -3,7 +3,8 @@
 every-travel finds multi-modal routes (train, bus, flight, ground transfer). It also tries
 alternative departure hubs (e.g. Paris -> Casablanca by first taking a TGV to Lille) and returns a
 small Pareto set of options instead of one winner. This document records what was decided and why.
-Status: skeleton with a mock provider. No real API is called yet.
+Status: search engine with a mock provider and an optional Duffel test-mode flight provider, used
+from a CLI and a local web app.
 
 ## Stack: Python 3.12, uv, pydantic v2, pytest
 
@@ -30,6 +31,8 @@ src/every_travel/
   providers/mock.py    deterministic fake data for PAR -> CAS via LIL/BRU
   providers/duffel.py  Duffel flight provider (httpx): offer requests -> Legs, 429/503 handling
   cli.py               `every-travel PAR CAS 2027-01-15 [--duffel]`
+  web/app.py           FastAPI app: /api/places, /api/search, /api/health, static UI; `every-travel-web`
+  web/static/          index.html, app.css, app.js (vanilla, no build step)
   smoke.py             `every-travel-duffel-smoke`: opt-in live Duffel check
 tests/                 pytest, no network (Duffel HTTP via httpx.MockTransport + fixtures/)
 tools/gemini-mcp/      separate uv project: the Gemini advisor MCP server
@@ -128,6 +131,42 @@ ticket, below the 120 min minimum.
 - The gateway records the last provider error, and the search result shows it as a warning, so a
   rejected token doesn't look like "no flights found".
 
+## Web app
+
+- **FastAPI + a static page, no JS build step.** The UI is one page (form, labelled options,
+  itinerary timeline), so vanilla JS with a tiny `h()` element helper is enough. All text goes in
+  through text nodes, never `innerHTML`, and the page is served with a strict CSP
+  (`script-src 'self'`, hence separate `.js`/`.css` files). Move to a framework when there is
+  real client state (accounts, saved trips, maps).
+- **Per-request gateways over shared state.** Before this, a `ProviderGateway` held both the
+  cache and the per-run stats and budget. Sharing one across HTTP requests would mix users' stats
+  and turn the per-run cap into a lifetime cap. Now:
+  - `LegCache` (TTL, in-flight de-duplication, bounded at 10,000 entries) and the per-provider
+    concurrency semaphore live as long as the process, one per provider (`ProviderSlot`);
+  - each search builds fresh gateways on top of them, so `queries` / `cache_hits` describe that
+    search and `max_calls` caps that search;
+  - `CallBudget` adds a sliding-window cap shared by all searches: Duffel gets 300 calls per hour
+    on top of 30 per search. The per-search cap is checked first, so it never spends the shared budget.
+    The shared budget is charged only once the provider's semaphore slot is held, so a search
+    cancelled or timed out while queued spends nothing. If the budget refuses, the shared
+    in-flight future is cancelled: searches waiting on it re-check the budget themselves and
+    record their own skip, rather than receiving an empty answer counted as a cache hit.
+- **Logging.** Provider errors, quota and budget refusals, unexpected exceptions and search
+  timeouts are logged server-side (`every-travel-web` logs at INFO). The API still answers with
+  the degraded result or a 504, but the server now records why.
+- **Cancellation across searches.** When two searches wait on the same in-flight provider call
+  and the one that started it is cancelled (its client went away), the other one re-fetches
+  instead of failing.
+- **What the client may set.** `SearchQuery` exposes date, cities, hub radius (up to 6h), max legs
+  and the two "balanced" weights. `max_routes` and candidates per side stay server-side, because
+  they bound CPU time. A search also has a 60 s timeout.
+- **Times in the UI.** The API sends ISO datetimes with each place's own offset. The page shows
+  the wall-clock part as is (local time at that station) and computes durations with
+  `Date.parse`, which honours the offsets, so no browser time zone gets involved.
+- **Local only by default.** `every-travel-web` binds to 127.0.0.1 and warns on any other host:
+  there is no authentication or per-client rate limiting yet, and with `--duffel` every visitor
+  spends the same Duffel budget.
+
 ## Duffel flight provider
 
 Checked against Duffel's docs in December 2026: `POST /air/offer_requests?return_offers=true&supplier_timeout=20000`,
@@ -178,6 +217,11 @@ alternative airport, with the ground leg's cost and time counted. It also keeps 
 as a criterion instead of hiding it.
 
 ## Known limits and next steps
+
+- **The web app is single-process and unauthenticated.** Caches and budgets are in memory.
+  Multiple workers need Redis for both, and a public deployment needs per-client rate limits.
+- **Places come from the mock catalog.** `/api/places` lists the mock's city groups. A real
+  place search (Navitia, an airport/station dataset) is needed before other cities work.
 
 - **Same-day only.** Legs are fetched for the request date, so an overnight bus the evening before
   is not found.
@@ -254,3 +298,61 @@ Gemini is advisory only (see `CLAUDE.md`). Claude made each decision below.
   - 429 handled from `ratelimit-reset`.
 - **Still owed** once the quota resets: this design question and a `review_code` pass on the
   Milestone 2 diff.
+
+### 5. Web app layer (FastAPI, per-request gateways)
+
+- The configured model (`gemini-3.8-flash`) was out of free-tier quota. `gemini-3.7-flash` was
+  billed to the same quota (it appears to be an alias), `gemini-3.5-flash` returned 503 overload
+  after retries and `gemini-2.5-flash` is closed to new keys. **The consultation ran on
+  `gemini-3.5-flash-lite`**, through the project's own advisor code, with the model overridden for
+  that process only (`.env` unchanged). Two exchanges: the design question, then `review_code` on
+  the real diff (gateway, web app, JS).
+- **Design question.** Gemini said:
+  - the cache/budget split and the CSP + text-node frontend are sound;
+  - the shared-future cancellation logic "has a race";
+  - a cancelled owner leaves its HTTP request running in the background;
+  - `CallBudget` must be atomic (no `await` between check and update).
+
+  Checked against the code: the owner awaits the provider directly (only waiters are shielded),
+  so cancelling it cancels the request. `try_take()` and the in-flight check-and-set contain no
+  `await`. **Agreed on the split, rejected the race claim; no code change.**
+- **Diff review.** Gemini said:
+  - **(high)** a cancelled waiter leaves a broken future in `inflight` and later requests hang.
+    *Rejected:* `shield` exists so a waiter's cancellation does not touch the shared future, and
+    the owner resolves and pops it on every path. A test now proves it
+    (`test_cancelled_waiter_does_not_break_the_shared_call`).
+  - **(high)** check-and-set race on `inflight`. *Rejected:* single-threaded asyncio with no
+    `await` between the check and the set.
+  - **(medium)** catch `asyncio.TimeoutError` rather than `TimeoutError`, and provider calls keep
+    running after the search timeout. *Partly wrong:* since Python 3.11, `asyncio.TimeoutError`
+    is the built-in `TimeoutError`. The second point was worth checking: `gather` cancels its
+    children when cancelled. A test now proves the 504 response and that every provider call is
+    cancelled (`test_search_timeout_returns_504_and_cancels_provider_calls`).
+  - **(low)** XSS: Gemini itself found the `h()` text-node approach safe. No change.
+- **Outcome:** no design change. Two regression tests were added for the failure modes Gemini
+  raised. The older owed reviews (Part B search core, Milestone 2 Duffel) are still owed.
+
+### 6. Verdict on the web-app layer (Gemini web conversation, relayed by the developer)
+
+- The developer pasted a written brief (design, key code, tests, the earlier findings and their
+  rejections) into a Gemini conversation and relayed the answer. **Verdict: ship with changes** for
+  local and solo use. The next step is real data and route-search stress tests, not multi-user
+  hardening.
+- **Adopted:**
+  - **Charge the shared budget inside the semaphore.** Before, a search that timed out while
+    queued had already spent Duffel budget. Fixed, with two tests: a queued call cancelled before
+    its slot spends nothing, and a waiter re-checks the budget when the owner is refused.
+  - **Log degraded searches server-side.** Done; see "Web app".
+  - **Priority: real data before hardening.** Agreed. It matches "Known limits".
+- **Rejected after checking:**
+  - **"A cache hit returns the cached list itself, so callers can corrupt it" (Gemini said it
+    was sure).** `LegCache.get()` already returns a copy, and `Leg` is frozen. The brief didn't
+    show `LegCache.get`, so this was a guess.
+  - **"One unexpected exception fails every search waiting on that call."** This is deliberate.
+    Recoverable provider failures go through `ProviderError` and become `[]`. Anything else is a
+    bug and should be loud. It is now also logged with its traceback.
+  - **Rename `stats.legs` to make clear it counts fetched legs.** Not worth an API field rename
+    now; noted.
+- **Earlier rejections confirmed:** Gemini agreed that all three rejections in section 5 were
+  correct. Its one nuance was that a provider swallowing `CancelledError` would leak the call.
+  Checked: `DuffelProvider` only catches `httpx` exceptions and `ValueError`.
