@@ -1,0 +1,255 @@
+"""Search: expand candidates, query legs per pair, stitch routes, Pareto-filter, label.
+
+Instead of loading a global graph, each search builds a small one:
+
+1. Origin side = nodes of the origin city group + up to N nodes reachable from it within
+   ``max_positioning_minutes`` (ranked by reach time). Same for the destination side.
+2. Only useful pairs are queried: origin group -> origin-side hub (positioning), hub <-> hub in the
+   same city group (e.g. station -> airport shuttle), origin side -> destination side (main legs),
+   destination-side hub -> destination group (egress). Providers decline pairs they can't serve
+   without spending quota (``Provider.supports``).
+3. Legs are chained depth-first (bounded by ``max_legs``), enforcing connection rules: legs meet
+   at the same node, and separate tickets need larger buffers than one ticket.
+4. The Pareto front over (price, duration, self-transfers) is kept; it is then labelled
+   cheapest / fastest / balanced for display.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import itertools
+from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from decimal import Decimal
+
+from every_travel.models import (
+    Connection,
+    ConnectionKind,
+    Label,
+    Leg,
+    Mode,
+    Node,
+    Route,
+    RouteOption,
+    SearchRequest,
+    SearchResult,
+    SearchStats,
+    TransferBuffers,
+    elapsed,
+)
+from every_travel.pareto import pareto_front
+from every_travel.providers.base import Provider
+from every_travel.providers.gateway import ProviderGateway
+
+
+def required_buffer(a: Leg, b: Leg, buffers: TransferBuffers) -> tuple[ConnectionKind, int]:
+    """Connection kind and minimum minutes between arriving on ``a`` and departing on ``b``."""
+    if a.ticket_key == b.ticket_key:
+        return ConnectionKind.PROTECTED, buffers.protected
+    required = buffers.self_ground
+    if a.mode is Mode.FLIGHT:
+        required = max(required, buffers.self_from_flight)
+    if b.mode is Mode.FLIGHT:
+        required = max(required, buffers.self_to_flight)
+    return ConnectionKind.SELF_TRANSFER, required
+
+
+def check_connection(a: Leg, b: Leg, buffers: TransferBuffers) -> Connection | None:
+    """The connection from ``a`` to ``b``, or None if it is impossible or too short."""
+    if a.destination != b.origin:
+        return None
+    gap_seconds = elapsed(a.arrive, b.depart).total_seconds()
+    if gap_seconds < 0:
+        return None
+    gap = int(gap_seconds // 60)
+    kind, required = required_buffer(a, b, buffers)
+    if gap < required:
+        return None
+    tight = kind is ConnectionKind.SELF_TRANSFER and gap < required + buffers.tight_margin
+    return Connection(at_node=a.destination, kind=kind, gap_minutes=gap, required_minutes=required, tight=tight)
+
+
+def generalized_cost(route: Route, request: SearchRequest) -> Decimal:
+    hours = Decimal(route.duration_minutes) / Decimal(60)
+    return (
+        route.total_price
+        + request.value_of_time_per_hour * hours
+        + request.self_transfer_penalty * route.self_transfers
+    )
+
+
+def label_options(routes: Sequence[Route], request: SearchRequest) -> dict[int, set[Label]]:
+    """Map route index -> labels. Ties are broken deterministically by the other criteria."""
+    if not routes:
+        return {}
+    idx = range(len(routes))
+    cheapest = min(idx, key=lambda i: routes[i].criteria)
+    fastest = min(idx, key=lambda i: (routes[i].duration_minutes, routes[i].total_price, routes[i].self_transfers))
+    balanced = min(idx, key=lambda i: (generalized_cost(routes[i], request), routes[i].self_transfers))
+    labels: dict[int, set[Label]] = defaultdict(set)
+    labels[cheapest].add(Label.CHEAPEST)
+    labels[fastest].add(Label.FASTEST)
+    labels[balanced].add(Label.BALANCED)
+    return labels
+
+
+class SearchEngine:
+    def __init__(self, providers: Sequence[Provider | ProviderGateway]) -> None:
+        if not providers:
+            raise ValueError("at least one provider is required")
+        self.gateways = [p if isinstance(p, ProviderGateway) else ProviderGateway(p) for p in providers]
+
+    async def search(self, request: SearchRequest) -> SearchResult:
+        origin_nodes = await self._group(request.origin)
+        dest_nodes = await self._group(request.destination)
+        if not origin_nodes:
+            raise ValueError(f"unknown origin city group: {request.origin}")
+        if not dest_nodes:
+            raise ValueError(f"unknown destination city group: {request.destination}")
+        excluded = {n.id for n in origin_nodes} | {n.id for n in dest_nodes}
+        near_origin = await self._near(request.origin, request, excluded)
+        near_dest = await self._near(request.destination, request, excluded | {n.id for n in near_origin})
+
+        nodes = {n.id: n for n in (*origin_nodes, *dest_nodes, *near_origin, *near_dest)}
+        pairs = self._plan_pairs(origin_nodes, near_origin, near_dest, dest_nodes)
+        legs = await self._fetch(pairs, request)
+
+        origin_ids = {n.id for n in origin_nodes}
+        dest_ids = {n.id for n in dest_nodes}
+        routes, rejected = self._stitch(legs, origin_ids, dest_ids, request)
+        front = pareto_front(routes, key=lambda r: r.criteria)
+        front.sort(key=lambda r: (r.total_price, r.duration_minutes, r.self_transfers))
+        labels = label_options(front, request)
+
+        options = tuple(
+            RouteOption(
+                route=r,
+                labels=frozenset(labels.get(i, ())),
+                warnings=self._route_warnings(r, nodes),
+                summary=self._summary(r, nodes),
+            )
+            for i, r in enumerate(front)
+        )
+        provider_stats = tuple(g.stats() for g in self.gateways)
+        warnings: list[str] = []
+        if any(s.skipped_by_quota or s.errors for s in provider_stats):
+            warnings.append("Some provider queries were skipped (quota) or failed; results may be incomplete.")
+        if not options:
+            warnings.append("No route found with the current limits and connection buffers.")
+        return SearchResult(
+            request=request,
+            options=options,
+            warnings=tuple(warnings),
+            providers=provider_stats,
+            stats=SearchStats(
+                candidate_nodes=tuple(n.id for n in (*near_origin, *near_dest)),
+                routes_considered=len(routes),
+                connections_rejected=rejected,
+                routes_on_front=len(front),
+            ),
+        )
+
+    # -- candidate expansion -------------------------------------------------------------------
+
+    async def _group(self, city_group: str) -> list[Node]:
+        results = await asyncio.gather(*(g.provider.nodes_in_group(city_group) for g in self.gateways))
+        return list({n.id: n for nodes in results for n in nodes}.values())
+
+    async def _near(self, city_group: str, request: SearchRequest, excluded: set[str]) -> list[Node]:
+        results = await asyncio.gather(
+            *(g.provider.nodes_near(city_group, request.max_positioning_minutes) for g in self.gateways)
+        )
+        best: dict[str, tuple[int, Node]] = {}
+        for node, minutes in itertools.chain.from_iterable(results):
+            if node.id in excluded or minutes > request.max_positioning_minutes:
+                continue
+            if node.id not in best or minutes < best[node.id][0]:
+                best[node.id] = (minutes, node)
+        ranked = sorted(best.values(), key=lambda mn: (mn[0], mn[1].id))
+        return [node for _, node in ranked[: request.max_candidates_per_side]]
+
+    @staticmethod
+    def _plan_pairs(
+        origin_nodes: list[Node], near_origin: list[Node], near_dest: list[Node], dest_nodes: list[Node]
+    ) -> list[tuple[Node, Node]]:
+        pairs: list[tuple[Node, Node]] = []
+        pairs += [(o, h) for o in origin_nodes for h in near_origin]  # positioning
+        for side in (near_origin, near_dest):  # station <-> airport inside a hub city
+            pairs += [(a, b) for a in side for b in side if a.id != b.id and a.city_group == b.city_group]
+        pairs += [(a, b) for a in (*origin_nodes, *near_origin) for b in (*near_dest, *dest_nodes)]  # main
+        pairs += [(h, d) for h in near_dest for d in dest_nodes]  # egress
+        return list({(a.id, b.id): (a, b) for a, b in pairs}.values())
+
+    async def _fetch(self, pairs: list[tuple[Node, Node]], request: SearchRequest) -> list[Leg]:
+        results = await asyncio.gather(
+            *(g.search_legs(a, b, request.date) for a, b in pairs for g in self.gateways)
+        )
+        return list({leg.id: leg for legs in results for leg in legs}.values())
+
+    # -- stitching -----------------------------------------------------------------------------
+
+    @staticmethod
+    def _stitch(
+        legs: list[Leg], origin_ids: set[str], dest_ids: set[str], request: SearchRequest
+    ) -> tuple[list[Route], int]:
+        by_origin: dict[str, list[Leg]] = defaultdict(list)
+        for leg in legs:
+            by_origin[leg.origin].append(leg)
+        for out in by_origin.values():
+            out.sort(key=lambda leg: leg.depart.astimezone(dt.UTC))
+
+        routes: list[Route] = []
+        rejected = 0
+
+        def extend(path: list[Leg], conns: list[Connection], visited: set[str]) -> Iterator[Route]:
+            nonlocal rejected
+            last = path[-1]
+            if last.destination in dest_ids:
+                yield Route(legs=tuple(path), connections=tuple(conns))
+                return
+            if len(path) >= request.max_legs:
+                return
+            for nxt in by_origin.get(last.destination, ()):
+                if nxt.destination in visited or nxt.destination in origin_ids:
+                    continue
+                if nxt.currency != last.currency:  # no FX conversion yet: never mix currencies
+                    continue
+                if elapsed(last.arrive, nxt.depart).total_seconds() < 0:
+                    continue
+                conn = check_connection(last, nxt, request.buffers)
+                if conn is None:
+                    rejected += 1  # feasible in time, but under the minimum buffer
+                    continue
+                yield from extend([*path, nxt], [*conns, conn], visited | {nxt.destination})
+
+        for start in sorted(legs, key=lambda leg: leg.depart.astimezone(dt.UTC)):
+            if start.origin in origin_ids and start.destination not in origin_ids:
+                routes.extend(extend([start], [], {start.origin, start.destination}))
+        return routes, rejected
+
+    # -- presentation --------------------------------------------------------------------------
+
+    @staticmethod
+    def _route_warnings(route: Route, nodes: dict[str, Node]) -> tuple[str, ...]:
+        warnings = []
+        if route.self_transfers:
+            warnings.append(
+                f"{route.self_transfers} self-transfer(s) on separate tickets: if a leg is late, "
+                "the next ticket is not protected and may be lost."
+            )
+        for c in route.connections:
+            if c.tight:
+                name = nodes[c.at_node].name if c.at_node in nodes else c.at_node
+                warnings.append(f"Tight self-transfer at {name}: {c.gap_minutes} min (minimum {c.required_minutes}).")
+        if route.has_estimated_fares:
+            warnings.append("Includes estimated ground fares; check the real price before booking.")
+        return tuple(warnings)
+
+    @staticmethod
+    def _summary(route: Route, nodes: dict[str, Node]) -> str:
+        groups = [nodes[n].city_group if n in nodes else n for n in route.node_path]
+        hops = [g for i, g in enumerate(groups) if i == 0 or g != groups[i - 1]]
+        modes = " + ".join(leg.mode.value for leg in route.legs)
+        h, m = divmod(route.duration_minutes, 60)
+        return f"{' -> '.join(hops)} by {modes}: {route.total_price} {route.currency}, {h}h{m:02d}"

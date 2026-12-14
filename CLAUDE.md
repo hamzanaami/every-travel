@@ -17,4 +17,8 @@ alternative origins/hubs and returns a Pareto set of options instead of a single
 
 - Never commit secrets. `.env` is git-ignored; only `.env.example` is committed.
 - Run the tests before declaring a task done.
+  - Core package (repo root): `uv run pytest -q`
   - Gemini MCP server: `uv run --directory tools/gemini-mcp pytest -q`
+- Elapsed time between datetimes always goes through `models.elapsed()` (UTC), never `b - a`
+  directly: same-tzinfo subtraction in Python ignores DST.
+- Design decisions and their rationale live in `ARCHITECTURE.md`; update it when one changes.
