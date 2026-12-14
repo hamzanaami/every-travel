@@ -117,7 +117,7 @@ class SearchEngine:
 
         origin_ids = {n.id for n in origin_nodes}
         dest_ids = {n.id for n in dest_nodes}
-        routes, rejected = self._stitch(legs, origin_ids, dest_ids, request)
+        routes, rejected, truncated = self._stitch(legs, origin_ids, dest_ids, request)
         front = pareto_front(routes, key=lambda r: r.criteria)
         front.sort(key=lambda r: (r.total_price, r.duration_minutes, r.self_transfers))
         labels = label_options(front, request)
@@ -135,6 +135,10 @@ class SearchEngine:
         warnings: list[str] = []
         if any(s.skipped_by_quota or s.errors for s in provider_stats):
             warnings.append("Some provider queries were skipped (quota) or failed; results may be incomplete.")
+        if truncated:
+            warnings.append(
+                f"Route enumeration stopped at {request.max_routes} candidates; some options may be missing."
+            )
         if not options:
             warnings.append("No route found with the current limits and connection buffers.")
         return SearchResult(
@@ -192,7 +196,7 @@ class SearchEngine:
     @staticmethod
     def _stitch(
         legs: list[Leg], origin_ids: set[str], dest_ids: set[str], request: SearchRequest
-    ) -> tuple[list[Route], int]:
+    ) -> tuple[list[Route], int, bool]:
         by_origin: dict[str, list[Leg]] = defaultdict(list)
         for leg in legs:
             by_origin[leg.origin].append(leg)
@@ -223,10 +227,18 @@ class SearchEngine:
                     continue
                 yield from extend([*path, nxt], [*conns, conn], visited | {nxt.destination})
 
-        for start in sorted(legs, key=lambda leg: leg.depart.astimezone(dt.UTC)):
-            if start.origin in origin_ids and start.destination not in origin_ids:
-                routes.extend(extend([start], [], {start.origin, start.destination}))
-        return routes, rejected
+        starts = (
+            leg
+            for leg in sorted(legs, key=lambda leg: leg.depart.astimezone(dt.UTC))
+            if leg.origin in origin_ids and leg.destination not in origin_ids
+        )
+        candidates = itertools.chain.from_iterable(
+            extend([s], [], {s.origin, s.destination}) for s in starts
+        )
+        # Exhaustive DFS can explode on real timetables: cap it and say so (see ARCHITECTURE.md).
+        routes = list(itertools.islice(candidates, request.max_routes + 1))
+        truncated = len(routes) > request.max_routes
+        return routes[: request.max_routes], rejected, truncated
 
     # -- presentation --------------------------------------------------------------------------
 

@@ -131,6 +131,14 @@ async def test_mixed_currencies_are_not_stitched():
     assert all("LIL" not in o.route.node_path for o in result.options)
 
 
+async def test_route_cap_truncates_and_warns():
+    result, _ = await run(max_routes=2)
+    assert result.stats.routes_considered == 2
+    assert any("stopped at 2" in w for w in result.warnings)
+    full, _ = await run()
+    assert not any("stopped" in w for w in full.warnings)
+
+
 async def test_unknown_city_group():
     engine = SearchEngine([MockProvider()])
     with pytest.raises(ValueError, match="unknown origin"):

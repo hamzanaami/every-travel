@@ -190,6 +190,9 @@ class SearchRequest(_Frozen):
     )
     max_candidates_per_side: int = Field(default=8, ge=0)
     max_legs: int = Field(default=4, ge=1, le=6)
+    max_routes: int = Field(
+        default=5000, ge=1, description="Cap on stitched candidate routes before Pareto filtering."
+    )
     buffers: TransferBuffers = TransferBuffers()
     value_of_time_per_hour: Decimal = Field(
         default=Decimal(15), ge=0, description="Used only to pick the 'balanced' label."

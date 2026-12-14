@@ -146,7 +146,8 @@ as a criterion instead of hiding it.
 - **Exhaustive DFS.** This is fine for the mock's dozens of legs. With real timetables, switch to
   label-setting with dominance pruning per node (McRAPTOR-style), or call an engine (MOTIS,
   OpenTripPlanner 2) for ground legs. Pure-Python RAPTOR over national GTFS feeds would be too
-  slow.
+  slow. Until then, `SearchRequest.max_routes` (default 5000) caps enumeration and the result says so
+  when the cap is hit.
 - **O(n^2) Pareto filter.** Replace it with a sort-based skyline if fronts grow to thousands.
 - **Ties stay in the front.** Equal criteria vectors are all kept. Add de-duplication or
   secondary tie-breakers (departure time, carrier) once real data shows clusters.
@@ -193,4 +194,8 @@ Gemini is advisory only (see `CLAUDE.md`). Claude made each decision below.
   - the gateway returned its cached list object, so a caller could change the cache. It now
     returns a copy.
 
-  When the model is available again, re-run the review on this branch's diff.
+  A fourth attempt (the real diff vs main of models, pareto, gateway and search) failed with HTTP 429:
+  the API key is on Google's free tier, 20 requests per day for the configured model, and the day's
+  quota was used up. In that same pass I added a cap on route enumeration (`max_routes`), since the
+  exhaustive DFS would be the first thing to break on real Duffel data. **Still owed:** a Gemini
+  review of this diff once the quota resets.
