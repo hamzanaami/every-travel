@@ -539,3 +539,39 @@ Verdict: **go with changes**. Checked and decided:
 - **Adopted: fares.** The per-km placeholders are in range (Gemini guessing). Always
   `fare_is_estimate`, shown with "≈".
 - **Scope:** the multi-hub engine stays in M3. M2 targets real trains to a hub plus a flight.
+
+### 10. M3 design review, before implementation (Gemini web conversation, relayed by the developer, 2026-12-15)
+
+Verdict: **go with changes**. Decisions:
+- **Adopted: stitch per corridor.** One DFS over the union of all corridors' legs could spend the
+  5,000-route cap on departure-time variants of the first corridor. Each corridor is stitched on
+  its own (same DFS, same pruning), and the fronts are merged and Pareto-filtered again.
+  `max_legs` for corridors: 7.
+- **Adopted: dates per hop from the actual arrivals.** Hop i is queried on the local dates of the
+  arrivals of hop i-1's legs, plus the following day (a missed evening ferry means tomorrow's).
+  Capped by `max_days` (default 4) and a 30 h maximum wait at any connection.
+- **Adopted: corridor diversity.** Yen's K-shortest paths on the group graph, keeping at most 2
+  corridors that share the same last two groups (Bordeaux and Bayonne both feeding
+  Algeciras > Tanger). K = 5, detour bound 1.75x the best static time.
+- **Changed: no flight edges in the corridor graph.** Gemini warned static flight estimates mislead
+  corridor choice. Flights already come from the one-hub planner (hub airports), so corridors are
+  ground and ferry only. That removes the problem rather than tuning it.
+- **Adopted, with a sharper trigger: which planner runs when.**
+  - The one-hub planner always runs.
+  - Corridors run when its front has **no route made only of ground legs** (train, bus, ferry,
+    transfer).
+  - "Front not empty" would be the wrong trigger: with Duffel on, Paris -> Casablanca has flights,
+    so corridors would never run and the ground route would stay hidden.
+  - Paris -> Bordeaux and Paris -> Lyon keep their current behaviour and speed.
+- **Adopted: curated timetables.**
+  - CSV with `valid_from`, `valid_to`, `days`, `source_url`, `checked_on`, `notes`.
+  - Local times are converted per row with zoneinfo (Morocco's Ramadan change comes from tzdata).
+  - Duplicate rows are merged by the existing (depart, arrive, product) leg dedupe.
+  - Rows that can't be verified from the operator's site are left out.
+- **Adopted: 60 min separate-ticket buffer before a ferry.**
+- **Tanger Med port <-> Tanger city:** a curated leg if a published shuttle/bus timetable can be
+  sourced; otherwise the city transfer estimate (now 25 km/h for the first 10 km, 70 km/h beyond).
+- **Scope:**
+  - In: curated ports + Strait ferries + ONCF Tanger-Casablanca, multi-day ground corridors,
+    Paris -> Casablanca end to end, no regression on short trips.
+  - Out: fancy corridor ranking, flight edges in corridors.
