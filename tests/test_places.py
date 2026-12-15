@@ -194,3 +194,60 @@ def test_cli_build_and_search(tmp_path, monkeypatch, capsys):
 def test_cli_rejects_unknown_source(capsys):
     with pytest.raises(SystemExit):
         data_cli.main(["fetch", "nope"])
+
+
+def test_search_matches_names_that_continue_past_the_prefix(tmp_path):
+    rows = [tl("1", "Paris", 48.85, 2.35, city=True), tl("2", "Paris Nord", 48.88, 2.35, parent="1"),
+            tl("3", "Parisot", 44.26, 1.85, city=True), tl("4", "Parisot Gare", 44.26, 1.85, parent="3")]
+    path = tmp_path / "p.sqlite"
+    build_places(rows, [], path, airport_overrides={})
+    cat = PlacesCatalog(path)
+    try:
+        assert [g.id for g in cat.search_groups("paris")] == ["paris", "parisot"]
+        assert [g.id for g in cat.search_groups("pariso")] == ["parisot"]
+    finally:
+        cat.close()
+
+
+def test_failed_download_leaves_no_partial_file(tmp_path, monkeypatch):
+    import contextlib
+
+    import httpx
+
+    from every_travel.data import fetch as fetch_mod
+    from every_travel.data.sources import SOURCES, raw_path
+
+    class Broken:
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, size):
+            yield b"half"
+            raise httpx.ReadTimeout("boom")
+
+    @contextlib.contextmanager
+    def fake_stream(*args, **kwargs):
+        yield Broken()
+
+    monkeypatch.setattr(fetch_mod.httpx, "stream", fake_stream)
+    with pytest.raises(httpx.ReadTimeout):
+        fetch_mod.fetch(SOURCES["trainline"], root=tmp_path)
+    target = raw_path(SOURCES["trainline"], tmp_path)
+    assert not target.exists() and not list(target.parent.iterdir())
+
+
+def test_rebuild_while_open_fails_cleanly_or_succeeds(tmp_path):
+    """Windows refuses to replace a file another handle has open: the error must say why,
+    and no temp file may be left behind. POSIX replaces it fine."""
+    path = tmp_path / "p.sqlite"
+    build_places(TRAINLINE, AIRPORTS, path, airport_overrides=OVERRIDES)
+    cat = PlacesCatalog(path)
+    try:
+        assert cat.get_node("tl:2") is not None
+        try:
+            build_places(TRAINLINE, [], path, airport_overrides={})
+        except PermissionError as exc:
+            assert "stop the web app" in str(exc)
+        assert not (tmp_path / "p.sqlite.tmp").exists()
+    finally:
+        cat.close()

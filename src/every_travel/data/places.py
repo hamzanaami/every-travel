@@ -22,6 +22,7 @@ import csv
 import datetime as dt
 import math
 import sqlite3
+import threading
 import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -128,7 +129,7 @@ class _Grid:
     def within(self, lat: float, lon: float, radius_km: float) -> list[tuple[float, str]]:
         """(distance km, key) of points within `radius_km`, nearest first."""
         klat = math.ceil(radius_km / 111.0 / self.CELL)
-        klon = math.ceil(radius_km / (111.0 * max(math.cos(math.radians(lat)), 0.1)) / self.CELL)
+        klon = math.ceil(radius_km / (111.0 * max(math.cos(math.radians(lat)), 0.01)) / self.CELL)
         clat, clon = math.floor(lat / self.CELL), math.floor(lon / self.CELL)
         found = []
         for i in range(clat - klat, clat + klat + 1):
@@ -290,7 +291,13 @@ def build_places(
         con.commit()
     finally:
         con.close()
-    tmp.replace(db_path)
+    try:
+        tmp.replace(db_path)
+    except PermissionError as exc:  # Windows: a running app still has the old file open
+        tmp.unlink(missing_ok=True)
+        raise PermissionError(
+            f"cannot replace {db_path}: it is open in another process (stop the web app and rebuild)"
+        ) from exc
     return {"groups": sum(1 for g in groups.values() if g.nodes), "nodes": len(nodes), "airports": len(airports)}
 
 
@@ -325,12 +332,20 @@ class PlacesCatalog:
         self.path = path
         self._con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
         self._con.row_factory = sqlite3.Row
+        # One read-only connection, shared; the lock keeps threads (e.g. FastAPI's thread pool)
+        # from interleaving on it. Queries are index lookups, so contention is negligible.
+        self._lock = threading.Lock()
 
     def close(self) -> None:
-        self._con.close()
+        with self._lock:
+            self._con.close()
+
+    def _rows(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._con.execute(sql, params).fetchall()
 
     def meta(self) -> dict[str, str]:
-        return {r["key"]: r["value"] for r in self._con.execute("SELECT key, value FROM meta")}
+        return {r["key"]: r["value"] for r in self._rows("SELECT key, value FROM meta")}
 
     @staticmethod
     def _node(r: sqlite3.Row) -> Node:
@@ -338,20 +353,20 @@ class PlacesCatalog:
                     city_group=r["city_group"], timezone=r["timezone"], iata=r["iata"])
 
     def get_node(self, node_id: str) -> Node | None:
-        r = self._con.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
-        return self._node(r) if r else None
+        rows = self._rows("SELECT * FROM nodes WHERE id = ?", (node_id,))
+        return self._node(rows[0]) if rows else None
 
     def nodes_in_group(self, group_id: str) -> list[Node]:
-        rows = self._con.execute("SELECT * FROM nodes WHERE city_group = ? ORDER BY id", (group_id,))
+        rows = self._rows("SELECT * FROM nodes WHERE city_group = ? ORDER BY id", (group_id,))
         return [self._node(r) for r in rows]
 
     def node_by_uic8(self, uic8: str) -> Node | None:
-        r = self._con.execute("SELECT * FROM nodes WHERE uic8 = ? ORDER BY id LIMIT 1", (uic8,)).fetchone()
-        return self._node(r) if r else None
+        rows = self._rows("SELECT * FROM nodes WHERE uic8 = ? ORDER BY id LIMIT 1", (uic8,))
+        return self._node(rows[0]) if rows else None
 
     def group(self, group_id: str) -> Group | None:
-        r = self._con.execute("SELECT * FROM groups WHERE id = ?", (group_id,)).fetchone()
-        return self._group(r) if r else None
+        rows = self._rows("SELECT * FROM groups WHERE id = ?", (group_id,))
+        return self._group(rows[0]) if rows else None
 
     @staticmethod
     def _group(r: sqlite3.Row) -> Group:
@@ -362,15 +377,16 @@ class PlacesCatalog:
         q = normalize(query)
         if not q:
             return []
-        rows = self._con.execute(
+        # Prefix range: U+10FFFF sorts after anything SQLite can store after q.
+        rows = self._rows(
             "SELECT * FROM groups WHERE name_norm >= ? AND name_norm < ? ORDER BY node_count DESC, name LIMIT ?",
-            (q, q + "￿", limit),
+            (q, q + "\U0010ffff", limit),
         )
         return [self._group(r) for r in rows]
 
     def nodes_near(self, lat: float, lon: float, radius_km: float) -> Iterator[tuple[Node, float]]:
         """Nodes within `radius_km`, nearest first."""
         dlat = radius_km / 111.0
-        rows = self._con.execute("SELECT * FROM nodes WHERE lat BETWEEN ? AND ?", (lat - dlat, lat + dlat))
+        rows = self._rows("SELECT * FROM nodes WHERE lat BETWEEN ? AND ?", (lat - dlat, lat + dlat))
         found = [(self._node(r), haversine_km(lat, lon, r["lat"], r["lon"])) for r in rows]
         yield from sorted(((n, d) for n, d in found if d <= radius_km), key=lambda nd: nd[1])

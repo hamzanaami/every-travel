@@ -22,12 +22,16 @@ def fetch(source: Source, *, root: Path | None = None, refresh: bool = False, ti
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".part")
-    with httpx.stream(
-        "GET", source.url, follow_redirects=True, timeout=timeout, headers={"User-Agent": USER_AGENT}
-    ) as response:
-        response.raise_for_status()
-        with partial.open("wb") as out:
-            for chunk in response.iter_bytes(1 << 16):
-                out.write(chunk)
-    partial.replace(target)
+    try:
+        with httpx.stream(
+            "GET", source.url, follow_redirects=True, timeout=timeout, headers={"User-Agent": USER_AGENT}
+        ) as response:
+            response.raise_for_status()
+            with partial.open("wb") as out:
+                for chunk in response.iter_bytes(1 << 16):
+                    out.write(chunk)
+        partial.replace(target)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     return target

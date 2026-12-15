@@ -387,3 +387,32 @@ Gemini is advisory only (see `CLAUDE.md`). Claude made each decision below.
 - **Earlier rejections confirmed:** Gemini agreed that all three rejections in section 5 were
   correct. Its one nuance was that a provider swallowing `CancelledError` would leak the call.
   Checked: `DuffelProvider` only catches `httpx` exceptions and `ValueError`.
+
+### 8. Review of the places database, M1 (Gemini web conversation, relayed by the developer, 2026-12-15)
+
+Verdict: **merge with changes**. Each finding was checked against the code and the real data:
+- **Adopted:**
+  - **Rebuild while the app holds the file:** confirmed on Windows, where `Path.replace` raises
+    `PermissionError`. The build now removes its temp file and says to stop the web app.
+  - **One SQLite connection shared across threads:** `PlacesCatalog` now serialises every query
+    behind a lock (cheap: index lookups).
+  - **Failed download left a `.part` file:** now deleted on any error.
+  - **Prefix-search upper bound:** changed `￿` to `\U0010ffff`, so names continuing with any
+    character still match.
+  - **Grid longitude span near the poles:** cosine clamp lowered to 0.01 (irrelevant in scope;
+    free to fix).
+- **Rejected:**
+  - **"[High] a station under an out-of-scope city becomes an orphan":** true in the code, but
+    checked on the real file: 0 stations in FR/BE/ES/MA have a city in another country (3 in the
+    whole dataset: DE->IT, NL->DE, PL->FR).
+  - **"[High] grid key differs from group key on slug clashes":** not a bug. `group_grid.add` uses
+    the same disambiguated id as `groups`. Group ids are opaque, as documented.
+  - **"Add tzdata":** already a dependency.
+- **Gemini's own correction:** orphan grouping does not chain. Each group keeps its first point as
+  anchor, so a stop 5 km from the anchor starts its own group.
+- **For M2:**
+  - match GTFS stops exactly by UIC8 first, then by distance with a cap, and log stops that
+    match nothing instead of snapping across town;
+  - keep the search's candidate nodes to those with service in the loaded feeds, because Paris
+    has 19 nodes and the pair count grows with their square;
+  - show the ODbL attribution in the UI before serving place data publicly.
