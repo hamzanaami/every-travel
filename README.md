@@ -36,13 +36,16 @@ uv run every-travel-data places paris --nodes
 uv run every-travel-data build-timetables   # builds data/timetables.sqlite from SNCF + FlixBus (~20 s)
 
 uv run every-travel paris bordeaux 2027-01-15 --real          # real trains and buses
+uv run every-travel paris casablanca 2027-01-15 --real        # multi-day ground route (estimated ferry + Morocco)
 uv run every-travel-web --real                                # web app on real data (type a city)
 uv run every-travel-web --real --duffel                       # + flights from Duffel test mode
 ```
 
 `data/` is git-ignored. Set `EVERY_TRAVEL_DATA_DIR` to keep it elsewhere. Sources, licences and
 attribution are listed in `src/every_travel/data/sources.py`. Train and bus prices are
-distance-based estimates (shown with ~ or ≈): GTFS feeds carry no fares.
+distance-based estimates (shown with ~ or ≈): GTFS feeds carry no fares. The Strait of Gibraltar
+ferries and Moroccan trains use **estimated timetables** (`src/every_travel/data/curated/`), labelled
+as such in every result, until real data is available.
 
 ## Real flights from Duffel (optional)
 

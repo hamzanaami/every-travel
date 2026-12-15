@@ -14,6 +14,7 @@
   --train: #1f5f8b;
   --bus: #2f7d4f;
   --flight: #b4532a;
+  --ferry: #1d7a6e;
   --transfer: #6b6f76;
   --radius: 12px;
   --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 4px 16px rgba(0, 0, 0, .04);
@@ -39,6 +40,7 @@
     --train: #5aa6d6;
     --bus: #5cc08a;
     --flight: #e88a5f;
+    --ferry: #4fb8a8;
     --transfer: #a3a8ae;
     --shadow: none;
   }
@@ -119,6 +121,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-v
 .pill.train { color: var(--train); }
 .pill.bus { color: var(--bus); }
 .pill.flight { color: var(--flight); }
+.pill.ferry { color: var(--ferry); }
 .pill.ground_transfer { color: var(--transfer); }
 
 .risk { font-size: .85rem; color: var(--muted); margin-top: 6px; }

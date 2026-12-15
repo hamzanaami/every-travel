@@ -6,7 +6,7 @@
 
 const $ = (id) => document.getElementById(id);
 const LABEL_TEXT = { cheapest: "Cheapest", fastest: "Fastest", balanced: "Balanced" };
-const MODE_TEXT = { train: "Train", bus: "Bus", flight: "Flight", ground_transfer: "Transfer" };
+const MODE_TEXT = { train: "Train", bus: "Bus", flight: "Flight", ferry: "Ferry", ground_transfer: "Transfer" };
 
 /** Build an element. Text goes through text nodes only, never innerHTML. */
 function h(tag, attrs = {}, ...children) {

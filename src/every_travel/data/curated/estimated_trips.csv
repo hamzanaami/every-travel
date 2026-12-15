@@ -1,0 +1,14 @@
+# ESTIMATED timetables, not an official source (see ARCHITECTURE.md, "Estimated timetables").
+# Each row is a daily pattern: departures from `first` to `last` every `every_minutes`, local time
+# at the first stop. `stops` = "stop@minutes after departure", in order.
+# Basis (2026-12-15): Al Boraq Tanger -> Casablanca ~2h10, Rabat Agdal ~1h20, hourly from 06:00
+# (seat61, undated third-party guide; return direction assumed symmetric). Ferries: Algeciras <->
+# Tanger Med ~1h30, Tarifa <-> Tanger Ville ~1h, several sailings a day (Baleària pages via search
+# snippets; frequencies unverified). Replace with real data when available.
+id,mode,carrier,product,stops,first,last,every_minutes
+boraq-tng-cas,train,ONCF Al Boraq (estimated timetable),Al Boraq,tanger@0 kenitra@50 rabat@80 casablanca@130,06:00,21:00,60
+boraq-cas-tng,train,ONCF Al Boraq (estimated timetable),Al Boraq,casablanca@0 rabat@50 kenitra@80 tanger@130,06:00,21:00,60
+ferry-alg-tngmed,ferry,Baleària ferry (estimated timetable),Ferry,algeciras-port@0 tanger-med-port@90,07:00,22:00,180
+ferry-tngmed-alg,ferry,Baleària ferry (estimated timetable),Ferry,tanger-med-port@0 algeciras-port@90,07:00,22:00,180
+ferry-tar-tngv,ferry,Baleària ferry (estimated timetable),Ferry,tarifa-port@0 tanger-ville-port@60,08:00,22:00,120
+ferry-tngv-tar,ferry,Baleària ferry (estimated timetable),Ferry,tanger-ville-port@0 tarifa-port@60,08:00,22:00,120

@@ -12,6 +12,7 @@ Design decisions and their evidence: ARCHITECTURE.md, "Timetables database" and 
   drop_off_type 1 stores no arrival, so legs never board or alight where the feed forbids it.
 - Calendars are expanded at build time into `active(service, date)`.
 - `reach(from_node, to_node, minutes)`: fastest direct trip between two nodes, <= MAX_REACH_MINUTES.
+- The `estimated` feed (Strait ferries, Moroccan trains) comes from `estimated.py`, not GTFS.
 """
 
 from __future__ import annotations
@@ -26,13 +27,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..models import Node, NodeKind
+from .estimated import FEED as ESTIMATED_FEED
+from .estimated import Pattern, import_estimated
 from .places import PlacesCatalog, haversine_km
 
 SNCF_RADIUS_KM = 0.5
 NEAR_KM = 1.0
 GROUP_KM = 3.0
 OWN_GROUP_KM = 10.0
-MAX_REACH_MINUTES = 360
+# Long enough for an overnight coach (Bordeaux -> Algeciras ~15 h): the corridor search's group
+# graph is built from this table. Hub expansion filters it by `max_positioning_minutes`.
+MAX_REACH_MINUTES = 24 * 60
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -70,7 +75,9 @@ def mode_for_route_type(route_type: str) -> str | None:
         return "train"
     if t == 3 or 200 <= t < 300 or 700 <= t < 800:
         return "bus"
-    return None  # tram, metro, ferry, ... not imported for now
+    if t == 4 or 1200 <= t < 1300:
+        return "ferry"
+    return None  # tram, metro, ... not imported
 
 
 @dataclass
@@ -208,8 +215,16 @@ def build_timetables(
     places: PlacesCatalog,
     feeds: list[tuple[str, str, Path]],
     db_path: Path,
+    *,
+    estimated_window: tuple[dt.date, dt.date] | None = None,
+    estimated_patterns: list[Pattern] | None = None,
+    estimated_stops: list[dict[str, str]] | None = None,
 ) -> list[FeedReport]:
-    """Build `db_path` from `feeds` = [(feed name, kind 'sncf'|'generic', zip path)]."""
+    """Build `db_path` from `feeds` = [(feed name, kind 'sncf'|'generic', zip path)].
+
+    With `estimated_window`, also writes the estimated feed (curated CSVs unless patterns/stops
+    are given, as in tests) for every date of the window.
+    """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = db_path.with_name(db_path.name + ".tmp")
     tmp.unlink(missing_ok=True)
@@ -223,6 +238,13 @@ def build_timetables(
             report = FeedReport(feed)
             reports.append(report)
             next_trip, next_service = _import_feed(con, places, feed, kind, path, report, next_trip, next_service)
+        if estimated_window is not None:
+            report = FeedReport(ESTIMATED_FEED)
+            reports.append(report)
+            next_trip, next_service, report.trips = import_estimated(
+                con, places, estimated_window, next_trip, next_service,
+                patterns=estimated_patterns, stop_rows=estimated_stops, skipped=report.dropped_examples,
+            )
         con.executescript(INDEXES)
         _build_reach(con)
         con.executemany(

@@ -33,11 +33,16 @@ class RealData:
         return node.name if node else node_id
 
     def notes(self) -> list[str]:
-        ranges = ", ".join(f"{feed} {s} to {e}" for feed, (s, e) in sorted(self.timetables.feed_range.items()))
-        return [
+        feeds = self.timetables.feed_range
+        ranges = ", ".join(f"{feed} {s} to {e}" for feed, (s, e) in sorted(feeds.items()) if feed != "estimated")
+        notes = [
             f"Real timetables ({ranges}). Train, bus and transfer prices are distance-based estimates.",
-            "Data: " + " ".join(SOURCES[n].attribution for n in ("trainline", "ourairports", "sncf", "flixbus")),
         ]
+        if "estimated" in feeds:
+            notes.append("Strait of Gibraltar ferries and Moroccan trains use ESTIMATED timetables, not "
+                         "official ones: check the operator before travelling.")
+        notes.append("Data: " + " ".join(SOURCES[n].attribution for n in ("trainline", "ourairports", "sncf", "flixbus")))
+        return notes
 
     def close(self) -> None:
         self.timetables.close()

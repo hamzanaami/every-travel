@@ -12,6 +12,9 @@ Instead of loading a global graph, each search builds a small one:
    at the same node, and separate tickets need larger buffers than one ticket.
 4. The Pareto front over (price, duration, self-transfers) is kept; it is then labelled
    cheapest / fastest / balanced for display.
+5. If that front has no ground-only route and a provider offers a city graph, the corridor search
+   (``corridors.py``) tries a few chains of cities over several days, stitches each chain on its
+   own, and merges the results into the front (ARCHITECTURE.md, Gemini input #10).
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from decimal import Decimal
 
+from every_travel.corridors import find_corridors
 from every_travel.models import (
     Connection,
     ConnectionKind,
@@ -42,6 +46,11 @@ from every_travel.pareto import pareto_front
 from every_travel.providers.base import Provider
 from every_travel.providers.gateway import ProviderGateway
 
+CORRIDOR_MAX_LEGS = 7  # e.g. TGV, coach, transfer, ferry, transfer, train: 6 legs + slack
+# Waits longer than this are flagged, not refused: a hard cap would break the DFS pruning, which
+# assumes waiting is free (Gemini input #11). `max_days` bounds the search instead.
+LONG_WAIT_MINUTES = 24 * 60
+
 
 def required_buffer(a: Leg, b: Leg, buffers: TransferBuffers) -> tuple[ConnectionKind, int]:
     """Connection kind and minimum minutes between arriving on ``a`` and departing on ``b``."""
@@ -52,6 +61,8 @@ def required_buffer(a: Leg, b: Leg, buffers: TransferBuffers) -> tuple[Connectio
         required = max(required, buffers.self_from_flight)
     if b.mode is Mode.FLIGHT:
         required = max(required, buffers.self_to_flight)
+    if b.mode is Mode.FERRY:
+        required = max(required, buffers.self_to_ferry)
     return ConnectionKind.SELF_TRANSFER, required
 
 
@@ -118,11 +129,17 @@ class SearchEngine:
         origin_ids = {n.id for n in origin_nodes}
         dest_ids = {n.id for n in dest_nodes}
         routes, rejected, truncated = self._stitch(legs, origin_ids, dest_ids, request)
-        front = pareto_front(routes, key=lambda r: r.criteria)
-        # Real timetables give many options with identical criteria (same estimated fare and
-        # duration at different hours): keep the earliest departure of each.
-        front.sort(key=lambda r: (r.total_price, r.duration_minutes, r.self_transfers, r.depart.astimezone(dt.UTC)))
-        front = [r for i, r in enumerate(front) if i == 0 or r.criteria != front[i - 1].criteria]
+        front = self._front(routes)
+
+        corridors: list[list[str]] = []
+        if not any(all(leg.mode is not Mode.FLIGHT for leg in r.legs) for r in front):
+            corridors, c_routes, c_rejected, c_nodes = await self._corridor_routes(
+                request, origin_nodes, dest_nodes
+            )
+            nodes.update(c_nodes)
+            routes += c_routes
+            rejected += c_rejected
+            front = self._front(routes)
         labels = label_options(front, request)
 
         options = tuple(
@@ -157,8 +174,86 @@ class SearchEngine:
                 routes_considered=len(routes),
                 connections_rejected=rejected,
                 routes_on_front=len(front),
+                corridors=tuple(" > ".join(c) for c in corridors),
             ),
         )
+
+    @staticmethod
+    def _front(routes: list[Route]) -> list[Route]:
+        front = pareto_front(routes, key=lambda r: r.criteria)
+        # Real timetables give many options with identical criteria (same estimated fare and
+        # duration at different hours): keep the earliest departure of each.
+        front.sort(key=lambda r: (r.total_price, r.duration_minutes, r.self_transfers, r.depart.astimezone(dt.UTC)))
+        return [r for i, r in enumerate(front) if i == 0 or r.criteria != front[i - 1].criteria]
+
+    # -- corridor search (multi-hub, multi-day ground trips) ------------------------------------
+
+    async def _corridor_routes(
+        self, request: SearchRequest, origin_nodes: list[Node], dest_nodes: list[Node]
+    ) -> tuple[list[list[str]], list[Route], int, dict[str, Node]]:
+        source = next((g for g in self.gateways if hasattr(g.provider, "ground_graph")), None)
+        if source is None:
+            return [], [], 0, {}
+        graph, coords = await source.provider.ground_graph()
+        corridors = find_corridors(graph, coords, request.origin, request.destination)
+        last_day = request.date + dt.timedelta(days=request.max_days - 1)
+        origin_ids = {n.id for n in origin_nodes}
+        dest_ids = {n.id for n in dest_nodes}
+        routes: list[Route] = []
+        rejected = 0
+        nodes: dict[str, Node] = {}
+        for corridor in corridors:
+            legs = await self._corridor_legs(source, corridor, request.date, last_day, nodes)
+            found, r, _ = self._stitch(
+                legs, origin_ids, dest_ids, request,
+                max_legs=CORRIDOR_MAX_LEGS,
+            )
+            routes += found
+            rejected += r
+        return corridors, routes, rejected, nodes
+
+    async def _corridor_legs(
+        self, source: ProviderGateway, corridor: list[str], first_day: dt.date, last_day: dt.date,
+        nodes: dict[str, Node],
+    ) -> list[Leg]:
+        """Legs along one chain of cities, hop by hop, on the dates the previous hop arrives."""
+
+        def local_dates(legs: list[Leg]) -> set[dt.date]:
+            days = set()
+            for leg in legs:
+                d = leg.arrive.date()  # local date at the arrival node
+                days |= {d, d + dt.timedelta(days=1)}  # missed the last one: tomorrow's
+            return {d for d in days if first_day <= d <= last_day}
+
+        all_legs: list[Leg] = []
+        dates = {first_day}
+        for i, (ga, gb) in enumerate(itertools.pairwise(corridor)):
+            pairs = await source.provider.linked_pairs(ga, gb)
+            if not pairs:
+                return []
+            nodes.update({n.id: n for pair in pairs for n in pair})
+            hop = await self._fetch_on(pairs, sorted(dates), gateways=[source])
+            if not hop:
+                return []
+            all_legs += hop
+            dates = local_dates(hop)
+            if i + 2 < len(corridor):
+                # Inside the next city: from where this hop arrives to where the next hop leaves.
+                arrivals = {leg.destination for leg in hop}
+                leaving = {a.id: a for a, _ in await source.provider.linked_pairs(gb, corridor[i + 2])}
+                inside = [(nodes[a], b) for a in arrivals for b in leaving.values() if a != b.id]
+                transfers = await self._fetch_on(inside, sorted(dates), gateways=self.gateways)
+                all_legs += transfers
+                dates |= local_dates(transfers)
+        return list({leg.id: leg for leg in all_legs}.values())
+
+    async def _fetch_on(
+        self, pairs: list[tuple[Node, Node]], dates: list[dt.date], *, gateways: Sequence[ProviderGateway],
+    ) -> list[Leg]:
+        results = await asyncio.gather(
+            *(g.search_legs(a, b, d) for a, b in pairs for d in dates for g in gateways)
+        )
+        return list({leg.id: leg for legs in results for leg in legs}.values())
 
     # -- candidate expansion -------------------------------------------------------------------
 
@@ -201,8 +296,10 @@ class SearchEngine:
 
     @staticmethod
     def _stitch(
-        legs: list[Leg], origin_ids: set[str], dest_ids: set[str], request: SearchRequest
+        legs: list[Leg], origin_ids: set[str], dest_ids: set[str], request: SearchRequest, *,
+        max_legs: int | None = None,
     ) -> tuple[list[Route], int, bool]:
+        max_legs = max_legs or request.max_legs
         by_origin: dict[str, list[Leg]] = defaultdict(list)
         for leg in legs:
             by_origin[leg.origin].append(leg)
@@ -220,7 +317,7 @@ class SearchEngine:
                     yield Route(legs=tuple(path), connections=tuple(conns))
                 return
             mid_ticket = not last.ends_ticket
-            if len(path) >= request.max_legs and not mid_ticket:
+            if len(path) >= max_legs and not mid_ticket:
                 return
             # Waiting is free, so among single-ticket legs of the same mode to the same node, one that
             # arrives no earlier and costs no less than an already-taken one can't improve any
@@ -278,6 +375,10 @@ class SearchEngine:
                 "the next ticket is not protected and may be lost."
             )
         for c in route.connections:
+            if c.gap_minutes >= LONG_WAIT_MINUTES:
+                name = nodes[c.at_node].name if c.at_node in nodes else c.at_node
+                h, m = divmod(c.gap_minutes, 60)
+                warnings.append(f"Long wait at {name}: {h}h{m:02d}.")
             if c.tight:
                 name = nodes[c.at_node].name if c.at_node in nodes else c.at_node
                 warnings.append(f"Tight self-transfer at {name}: {c.gap_minutes} min (minimum {c.required_minutes}).")

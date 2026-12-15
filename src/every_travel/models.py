@@ -30,6 +30,7 @@ class Mode(StrEnum):
     TRAIN = "train"
     BUS = "bus"
     FLIGHT = "flight"
+    FERRY = "ferry"
     GROUND_TRANSFER = "ground_transfer"  # shuttle, metro, taxi between stations/airports
 
 
@@ -38,6 +39,7 @@ class NodeKind(StrEnum):
     STATION = "station"
     BUS_STATION = "bus_station"
     AIRPORT = "airport"
+    PORT = "port"
 
 
 class _Frozen(BaseModel):
@@ -208,6 +210,7 @@ class TransferBuffers(_Frozen):
     self_ground: int = Field(default=20, ge=0, description="Ground leg to ground leg, separate tickets.")
     self_to_flight: int = Field(default=120, ge=0, description="Any leg to a flight: check-in, security.")
     self_from_flight: int = Field(default=90, ge=0, description="Flight to any leg: deplaning, bags.")
+    self_to_ferry: int = Field(default=60, ge=0, description="Any leg to a ferry: port check-in, passports.")
     tight_margin: int = Field(default=15, ge=0, description="Self-transfers within this of the minimum are flagged.")
 
 
@@ -220,6 +223,10 @@ class SearchRequest(_Frozen):
     )
     max_candidates_per_side: int = Field(default=8, ge=0)
     max_legs: int = Field(default=4, ge=1, le=6)
+    max_days: int = Field(
+        default=4, ge=1, le=7,
+        description="Long ground trips (corridor search) may arrive up to this many days after `date`.",
+    )
     max_routes: int = Field(
         default=5000, ge=1, description="Cap on stitched candidate routes before Pareto filtering."
     )
@@ -260,6 +267,7 @@ class SearchStats(_Frozen):
     routes_considered: int = 0
     connections_rejected: int = 0
     routes_on_front: int = 0
+    corridors: tuple[str, ...] = Field(default=(), description="City chains tried by the multi-hub search.")
 
 
 class SearchResult(_Frozen):
