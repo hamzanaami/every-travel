@@ -111,8 +111,9 @@ function initForm() {
 
   // Once a search has run, changing an option runs it again (the slider waits until released).
   let timer = null;
-  for (const id of ["positioning", "max-legs", "vot", "penalty"]) {
-    $(id).addEventListener("change", () => {
+  const modeBoxes = [...document.querySelectorAll('input[name="mode"]')];
+  for (const el of [...["positioning", "max-legs", "vot", "penalty"].map($), ...modeBoxes]) {
+    el.addEventListener("change", () => {
       if (!searched) return;
       clearTimeout(timer);
       timer = setTimeout(runSearch, 300);
@@ -132,10 +133,12 @@ async function runSearch() {
     date: $("date").value,
     max_positioning_minutes: Number($("positioning").value),
     max_legs: Number($("max-legs").value),
+    modes: [...document.querySelectorAll('input[name="mode"]:checked')].map((el) => el.value),
     value_of_time_per_hour: $("vot").value || "0",
     self_transfer_penalty: $("penalty").value || "0",
   };
   if (!body.date) return setStatus("Pick a date.", true);
+  if (!body.modes.length) return setStatus("Tick at least one way to travel (train, bus, flight or ferry).", true);
   if (body.origin.length < 2 || body.destination.length < 2) return setStatus("Type a city for From and To.", true);
   if (body.origin.toLowerCase() === body.destination.toLowerCase()) return setStatus("Origin and destination must differ.", true);
 

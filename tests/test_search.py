@@ -196,3 +196,42 @@ def test_cli_runs(capsys):
     assert main(["PAR", "CAS", "2027-01-15"]) == 0
     out = capsys.readouterr().out
     assert "PAR -> LIL -> CAS" in out and "[cheapest]" in out
+
+
+# -- ways to travel and the ride limit -------------------------------------------------------------
+
+async def test_one_ride_means_direct():
+    result, _ = await run(max_legs=1)
+    assert {tuple(ids(o)) for o in result.options} == {("F-ORY-1830",)}
+
+
+async def test_transfers_inside_a_city_do_not_count_as_rides():
+    # Train to Lille + shuttle to Lille airport + flight = 2 rides.
+    result, _ = await run(max_legs=2)
+    assert ("T-NORD-LIL-0716", "S-LIL-0900", "F-LIL-1130") in {tuple(ids(o)) for o in result.options}
+
+
+async def test_excluded_modes_never_appear():
+    result, _ = await run(modes=frozenset({Mode.FLIGHT}))
+    assert result.options
+    assert all(leg.mode in (Mode.FLIGHT, Mode.GROUND_TRANSFER) for o in result.options for leg in o.route.legs)
+    ground, _ = await run(modes=frozenset({Mode.TRAIN, Mode.BUS}))
+    assert all(leg.mode is not Mode.FLIGHT for o in ground.options for leg in o.route.legs)
+
+
+async def test_a_provider_of_excluded_modes_is_never_called():
+    class FlightsOnly(MockProvider):
+        name = "flights"
+        modes = frozenset({Mode.FLIGHT})
+
+    flights = FlightsOnly()
+    engine = SearchEngine([MockProvider(include_flights=False), flights])
+    result = await engine.search(SearchRequest(
+        origin="PAR", destination="CAS", date=DATE, modes=frozenset({Mode.TRAIN, Mode.BUS})))
+    stats = {s.provider: s for s in result.providers}
+    assert stats["flights"].queries == 0
+
+
+def test_request_needs_a_way_to_travel():
+    with pytest.raises(ValueError, match="at least one kind of transport"):
+        SearchRequest(origin="PAR", destination="CAS", date=DATE, modes=frozenset({Mode.GROUND_TRANSFER}))

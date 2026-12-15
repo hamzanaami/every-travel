@@ -15,7 +15,7 @@ import sys
 
 from dotenv import load_dotenv
 
-from every_travel.models import SearchRequest, SearchResult
+from every_travel.models import RIDE_MODES, Mode, SearchRequest, SearchResult
 from every_travel.providers.base import Provider
 from every_travel.providers.duffel import TOKEN_ENV, DuffelProvider, is_test_token, token_from_env
 from every_travel.providers.gateway import ProviderGateway
@@ -103,12 +103,24 @@ async def _run(request: SearchRequest, providers: list[Provider | ProviderGatewa
                 await close()
 
 
+def parse_modes(text: str) -> frozenset[Mode]:
+    names = {m.strip().lower() for m in text.split(",") if m.strip()}
+    valid = {m.value for m in RIDE_MODES}
+    unknown = names - valid
+    if unknown or not names:
+        raise ValueError(f"--modes takes some of {', '.join(sorted(valid))} (got {text!r})")
+    return frozenset(Mode(n) for n in names)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="every-travel", description=__doc__)
     parser.add_argument("origin", help="origin city group, e.g. PAR")
     parser.add_argument("destination", help="destination city group, e.g. CAS")
     parser.add_argument("date", type=dt.date.fromisoformat, help="YYYY-MM-DD")
     parser.add_argument("--max-positioning-minutes", type=int, default=180)
+    parser.add_argument("--max-legs", type=int, default=6, help="most rides per trip; 1 = direct (default 6)")
+    parser.add_argument("--modes", default="train,bus,flight,ferry",
+                        help="allowed kinds of transport, comma-separated (default: train,bus,flight,ferry)")
     parser.add_argument("--duffel", action="store_true", help=f"use Duffel for flights ({TOKEN_ENV})")
     parser.add_argument("--allow-live", action="store_true", help="allow a live (billable) Duffel token")
     parser.add_argument("--real", action="store_true", help="real places and timetables (every-travel-data)")
@@ -128,6 +140,8 @@ def main(argv: list[str] | None = None) -> int:
         request = SearchRequest(
             origin=origin, destination=destination, date=args.date,
             max_positioning_minutes=args.max_positioning_minutes,
+            max_legs=args.max_legs,
+            modes=parse_modes(args.modes),
         )
         providers, notes = build_providers(args.duffel, args.allow_live, real=real)
         result = asyncio.run(_run(request, providers))

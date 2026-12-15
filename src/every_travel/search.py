@@ -46,7 +46,6 @@ from every_travel.pareto import pareto_front
 from every_travel.providers.base import Provider
 from every_travel.providers.gateway import ProviderGateway
 
-CORRIDOR_MAX_LEGS = 7  # e.g. TGV, coach, transfer, ferry, transfer, train: 6 legs + slack
 # Waits longer than this are flagged, not refused: a hard cap would break the DFS pruning, which
 # assumes waiting is free (Gemini input #11). `max_days` bounds the search instead.
 LONG_WAIT_MINUTES = 24 * 60
@@ -191,11 +190,13 @@ class SearchEngine:
     async def _corridor_routes(
         self, request: SearchRequest, origin_nodes: list[Node], dest_nodes: list[Node]
     ) -> tuple[list[list[str]], list[Route], int, dict[str, Node]]:
-        source = next((g for g in self.gateways if hasattr(g.provider, "ground_graph")), None)
+        source = next((g for g in self._usable(request) if hasattr(g.provider, "ground_graph")), None)
         if source is None:
             return [], [], 0, {}
         graph, coords = await source.provider.ground_graph()
         corridors = find_corridors(graph, coords, request.origin, request.destination)
+        # A chain of n cities needs at least n - 1 rides.
+        corridors = [c for c in corridors if len(c) - 1 <= request.max_legs]
         last_day = request.date + dt.timedelta(days=request.max_days - 1)
         origin_ids = {n.id for n in origin_nodes}
         dest_ids = {n.id for n in dest_nodes}
@@ -203,17 +204,14 @@ class SearchEngine:
         rejected = 0
         nodes: dict[str, Node] = {}
         for corridor in corridors:
-            legs = await self._corridor_legs(source, corridor, request.date, last_day, nodes)
-            found, r, _ = self._stitch(
-                legs, origin_ids, dest_ids, request,
-                max_legs=CORRIDOR_MAX_LEGS,
-            )
+            legs = await self._corridor_legs(source, corridor, request, last_day, nodes)
+            found, r, _ = self._stitch(legs, origin_ids, dest_ids, request)
             routes += found
             rejected += r
         return corridors, routes, rejected, nodes
 
     async def _corridor_legs(
-        self, source: ProviderGateway, corridor: list[str], first_day: dt.date, last_day: dt.date,
+        self, source: ProviderGateway, corridor: list[str], request: SearchRequest, last_day: dt.date,
         nodes: dict[str, Node],
     ) -> list[Leg]:
         """Legs along one chain of cities, hop by hop, on the dates the previous hop arrives."""
@@ -225,6 +223,7 @@ class SearchEngine:
                 days |= {d, d + dt.timedelta(days=1)}  # missed the last one: tomorrow's
             return {d for d in days if first_day <= d <= last_day}
 
+        first_day = request.date
         all_legs: list[Leg] = []
         dates = {first_day}
         for i, (ga, gb) in enumerate(itertools.pairwise(corridor)):
@@ -232,7 +231,7 @@ class SearchEngine:
             if not pairs:
                 return []
             nodes.update({n.id: n for pair in pairs for n in pair})
-            hop = await self._fetch_on(pairs, sorted(dates), gateways=[source])
+            hop = await self._fetch_on(pairs, sorted(dates), request, gateways=[source])
             if not hop:
                 return []
             all_legs += hop
@@ -242,18 +241,19 @@ class SearchEngine:
                 arrivals = {leg.destination for leg in hop}
                 leaving = {a.id: a for a, _ in await source.provider.linked_pairs(gb, corridor[i + 2])}
                 inside = [(nodes[a], b) for a in arrivals for b in leaving.values() if a != b.id]
-                transfers = await self._fetch_on(inside, sorted(dates), gateways=self.gateways)
+                transfers = await self._fetch_on(inside, sorted(dates), request, gateways=self.gateways)
                 all_legs += transfers
                 dates |= local_dates(transfers)
         return list({leg.id: leg for leg in all_legs}.values())
 
     async def _fetch_on(
-        self, pairs: list[tuple[Node, Node]], dates: list[dt.date], *, gateways: Sequence[ProviderGateway],
+        self, pairs: list[tuple[Node, Node]], dates: list[dt.date], request: SearchRequest, *,
+        gateways: Sequence[ProviderGateway],
     ) -> list[Leg]:
         results = await asyncio.gather(
-            *(g.search_legs(a, b, d) for a, b in pairs for d in dates for g in gateways)
+            *(g.search_legs(a, b, d) for a, b in pairs for d in dates for g in self._usable(request, gateways))
         )
-        return list({leg.id: leg for legs in results for leg in legs}.values())
+        return list({leg.id: leg for legs in results for leg in legs if request.allows(leg.mode)}.values())
 
     # -- candidate expansion -------------------------------------------------------------------
 
@@ -286,20 +286,26 @@ class SearchEngine:
         pairs += [(h, d) for h in near_dest for d in dest_nodes]  # egress
         return list({(a.id, b.id): (a, b) for a, b in pairs}.values())
 
+    def _usable(self, request: SearchRequest, gateways: Sequence[ProviderGateway] | None = None) -> list[ProviderGateway]:
+        """Gateways whose provider serves at least one allowed mode: the others are never called,
+        so excluding flights spends no flight-API quota."""
+        return [g for g in (gateways or self.gateways) if any(request.allows(m) for m in g.provider.modes)]
+
     async def _fetch(self, pairs: list[tuple[Node, Node]], request: SearchRequest) -> list[Leg]:
         results = await asyncio.gather(
-            *(g.search_legs(a, b, request.date) for a, b in pairs for g in self.gateways)
+            *(g.search_legs(a, b, request.date) for a, b in pairs for g in self._usable(request))
         )
-        return list({leg.id: leg for legs in results for leg in legs}.values())
+        return list({leg.id: leg for legs in results for leg in legs if request.allows(leg.mode)}.values())
 
     # -- stitching -----------------------------------------------------------------------------
 
     @staticmethod
     def _stitch(
-        legs: list[Leg], origin_ids: set[str], dest_ids: set[str], request: SearchRequest, *,
-        max_legs: int | None = None,
+        legs: list[Leg], origin_ids: set[str], dest_ids: set[str], request: SearchRequest,
     ) -> tuple[list[Route], int, bool]:
-        max_legs = max_legs or request.max_legs
+        # `max_legs` counts rides: a transfer inside a city (shuttle, taxi) links two rides and is
+        # not counted, but two transfers in a row are never useful and are refused.
+        max_rides = request.max_legs
         by_origin: dict[str, list[Leg]] = defaultdict(list)
         for leg in legs:
             by_origin[leg.origin].append(leg)
@@ -317,8 +323,9 @@ class SearchEngine:
                     yield Route(legs=tuple(path), connections=tuple(conns))
                 return
             mid_ticket = not last.ends_ticket
-            if len(path) >= max_legs and not mid_ticket:
-                return
+            rides = sum(1 for leg in path if leg.mode is not Mode.GROUND_TRANSFER)
+            if rides >= max_rides and not mid_ticket:
+                return  # a transfer now could not reach the destination group either
             # Waiting is free, so among single-ticket legs of the same mode to the same node, one that
             # arrives no earlier and costs no less than an already-taken one can't improve any
             # criterion (price, duration, self-transfers): skip it. This stops the DFS from trying
@@ -330,6 +337,11 @@ class SearchEngine:
                 allowed = nxt.continues_ticket(last) if mid_ticket else nxt.starts_ticket
                 if not allowed:
                     continue
+                if nxt.mode is Mode.GROUND_TRANSFER:
+                    if last.mode is Mode.GROUND_TRANSFER:
+                        continue
+                elif rides >= max_rides:
+                    continue  # e.g. the second flight of a connecting ticket when 1 = direct
                 if nxt.destination in visited or nxt.destination in origin_ids:
                     continue
                 if nxt.currency != last.currency:  # no FX conversion yet: never mix currencies

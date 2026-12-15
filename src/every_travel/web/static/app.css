@@ -92,6 +92,11 @@ button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-v
 .advanced { margin-top: 12px; }
 .advanced summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
 .adv-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 10px; }
+.modes-pick { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 12px 0 0; padding: 0; border: 0;
+  font-size: .9rem; }
+.modes-pick legend { padding: 0; margin-bottom: 6px; font-size: .85rem; color: var(--muted); }
+.modes-pick label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.modes-pick input { accent-color: var(--accent); width: 16px; height: 16px; }
 .hint { color: var(--muted); font-size: .8rem; margin: 10px 0 0; }
 
 .notes { margin: 14px 0 0; display: grid; gap: 6px; }

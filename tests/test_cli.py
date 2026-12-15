@@ -56,3 +56,13 @@ def test_smoke_skips_without_token(monkeypatch, capsys):
 def test_smoke_refuses_live_token(monkeypatch):
     monkeypatch.setenv("DUFFEL_ACCESS_TOKEN", "duffel_live_abc")
     assert smoke.main([]) == 2
+
+
+def test_cli_modes_and_ride_limit(capsys):
+    assert cli.main(["PAR", "CAS", "2027-01-15", "--max-legs", "1"]) == 0
+    options = [line for line in capsys.readouterr().out.splitlines() if line.startswith("* ")]
+    assert options == ["* PAR -> CAS by flight: 175 EUR, 3h00  [balanced, cheapest, fastest]"]
+    assert cli.main(["PAR", "CAS", "2027-01-15", "--modes", "train,bus"]) == 0
+    assert "No route found" in capsys.readouterr().out  # the mock only reaches CAS by air
+    assert cli.main(["PAR", "CAS", "2027-01-15", "--modes", "boat"]) == 2
+    assert "--modes takes" in capsys.readouterr().err

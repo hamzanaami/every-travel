@@ -25,13 +25,15 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from every_travel.cli import DUFFEL_CACHE_TTL_SECONDS, DUFFEL_MAX_CALLS, ConfigError
 from every_travel.models import (
     Connection,
     Label,
+    RIDE_MODES,
     Leg,
+    Mode,
     Node,
     ProviderStats,
     SearchRequest,
@@ -154,9 +156,20 @@ class SearchQuery(BaseModel):
     destination: str = Field(min_length=2, max_length=80, pattern=r"^[^\x00-\x1f]+$")
     date: dt.date
     max_positioning_minutes: int = Field(default=180, ge=0, le=360)
-    max_legs: int = Field(default=4, ge=1, le=6)
+    max_legs: int = Field(default=6, ge=1, le=8, description="Most rides per trip; 1 = direct.")
+    modes: list[Mode] = Field(
+        default_factory=lambda: sorted(RIDE_MODES), max_length=4,
+        description="Allowed kinds of transport (train, bus, flight, ferry).",
+    )
     value_of_time_per_hour: Decimal = Field(default=Decimal(15), ge=0, le=1000)
     self_transfer_penalty: Decimal = Field(default=Decimal(0), ge=0, le=1000)
+
+    @field_validator("modes")
+    @classmethod
+    def _ride_modes(cls, modes: list[Mode]) -> list[Mode]:
+        if not modes or not set(modes) <= RIDE_MODES:
+            raise ValueError("choose one or more of: train, bus, flight, ferry")
+        return modes
 
     def to_request(self, origin: str, destination: str) -> SearchRequest:
         return SearchRequest(
@@ -165,6 +178,7 @@ class SearchQuery(BaseModel):
             date=self.date,
             max_positioning_minutes=self.max_positioning_minutes,
             max_legs=self.max_legs,
+            modes=frozenset(self.modes),
             value_of_time_per_hour=self.value_of_time_per_hour,
             self_transfer_penalty=self.self_transfer_penalty,
         )

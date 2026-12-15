@@ -15,7 +15,7 @@ _Last updated: 2026-12-15_
   are **estimated timetables** for now (Morocco deferred, 2026-12-15).
 - **Two ways to use it:** CLI and a local web app, each in demo mode (default) or `--real`.
 - **Flights:** Duffel test mode only (fake "Duffel Airways"); no `DUFFEL_ACCESS_TOKEN` yet.
-- **Tests:** 143 core + 16 Gemini server, none using the network.
+- **Tests:** 155 core + 16 Gemini server, none using the network.
 
 ### See it yourself
 
@@ -41,7 +41,9 @@ _Last updated: 2026-12-15_
 | 7 | This logbook + Gemini quota rules | PR #3, PR #4 (merged) | `suivi.md`; `CLAUDE.md` rules for the free tier (5/min, 20/day per model) |
 | 8 | M0 + M1: sources and places | PR #5 (merged) | Downloads (Trainline, OurAirports, SNCF, FlixBus); `places.sqlite` with 8,210 cities and 10,023 nodes |
 | 9 | M2: real timetables | PR #6 (merged) | SNCF + FlixBus GTFS in `timetables.sqlite`, `--real` mode, city search box, estimated fares and transfers |
-| 10 | M3: corridors + estimated Morocco | this branch (`claude/m3-corridors`) | Multi-city, multi-day ground search; ferry mode; estimated Strait ferries and ONCF trains |
+| 10 | M3: corridors + estimated Morocco | PR #7 (merged) | Multi-city, multi-day ground search; ferry mode; estimated Strait ferries and ONCF trains |
+| 11 | Options re-run the search | PR #8 (merged) | Changing an option re-runs the search (it used to need a new Search click) |
+| 12 | Ways to travel + ride limit | this branch (`claude/mode-filter`) | Rule out train, bus, flight or ferry; "Most rides per trip" counts rides only, 1 = direct (web, API, CLI) |
 
 ### Gemini consultations
 
