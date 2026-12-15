@@ -24,6 +24,7 @@ import math
 import sqlite3
 import threading
 import unicodedata
+import uuid
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from importlib import resources
@@ -284,6 +285,7 @@ def build_places(
         con.executemany("INSERT INTO nodes VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
         meta = {
             "built_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+            "build_id": uuid.uuid4().hex,  # timetables check they were built from this exact file
             "countries": ",".join(sorted(scope)),
             "attribution": "\n".join(attributions),
         }

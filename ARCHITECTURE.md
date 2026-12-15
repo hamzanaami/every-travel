@@ -240,7 +240,55 @@ exactly one group, by deterministic rules (never fuzzy name matching):
 
 Group ids are Trainline city slugs (`paris`, `bruxelles`, `casablanca`), disambiguated with the row
 id on the few slug clashes. The default scope is FR, BE, ES, MA (`--countries` to change it).
-The database is not yet wired into the search: that comes with the GTFS provider (milestone M2).
+The timetables database (below) and `--real` mode use it.
+
+## Timetables database and real-data mode (M2)
+
+`every-travel-data build-timetables` imports the SNCF and FlixBus GTFS feeds into
+`data/timetables.sqlite` (~50 MB, ~20 s). It records the places database's `build_id` and refuses
+to load against a different places build. Decisions with their evidence are in Gemini input #9.
+
+- **Stop matching** (coordinates and codes, never names):
+  - SNCF: StopArea UIC8 -> node, else nearest node within 0.5 km.
+  - FlixBus: nearest node within 1 km; else a synthetic `flixbus:<stop_id>` coach-stop node in
+    the nearest node's group (1-3 km) or in its own group (3-10 km); else dropped.
+  - Real feeds: SNCF 4,327 stop points by UIC8, 177 by distance, 508 dropped (foreign stations);
+    FlixBus 198 by distance, 101 synthetic, 1,862 dropped (outside FR/BE/ES/MA).
+  - The full per-stop outcome is in the `match_report` table.
+- **Times:** stored as GTFS writes them, in seconds from the service day's "noon minus 12 h" in
+  the agency timezone (UTC for FlixBus, verified). A query for date D looks at service dates D-1
+  and D and converts the local day at the departure stop into a `dep_s` range, so after-midnight
+  trips and DST days come out right.
+  - `pickup_type`/`drop_off_type` 1 store no departure/arrival, so a leg never boards or alights
+    where the feed forbids it (FlixBus cabotage rules, SNCF set-down-only stops).
+  - Coupled trains (same times and product, two numbers) are merged.
+- **Calendars** are expanded into `active(service, date)` (1.06M rows).
+- **Reach** = fastest direct trip between two nodes (59k pairs <= 6 h). `nodes_near` returns, per
+  reachable city that **has an airport** and is >= 20 min away, its 2 fastest-reached stations
+  plus its airports at +30 min.
+  - In M2 hubs exist to reach a flight. Close suburbs (Pessac, Massy) used to fill every slot and
+    crowd out Lille and Brussels.
+  - Ground routes through intermediate cities need the multi-hub search (M3).
+- **Prices** are estimates: straight-line km x 1.25 x a per-product rate (TGV INOUI 0.12 EUR/km,
+  OUIGO 0.06, TER 0.11, FlixBus 0.05 + 3 EUR, ...), always `fare_is_estimate`.
+- **Transfers.** `CityTransferProvider` adds estimated station <-> airport transfers inside a city
+  (every 15 min 05:00-23:30, 20 min + km at 25 km/h, 3 EUR + 0.60 EUR/km).
+- **Search pruning.** The DFS skips a next leg when an already-taken, non-tight single-ticket leg
+  of the same mode to the same node costs no more and arrives no later. The front keeps one option
+  per identical (price, duration, self-transfers), the earliest.
+- **Modes:** `every-travel <from> <to> <date> --real` and `every-travel-web --real` (city search
+  box, codes like `paris` or a name prefix). Demo mode stays the default and is what the tests use.
+
+Measured on the real feeds for 2027-01-15, in-process; none of these searches hit `max_routes`:
+
+| Search | Time | Provider queries | Routes stitched | Front |
+|---|---|---|---|---|
+| paris -> bordeaux | 1.9 s | 282 | 310 | OUIGO 2h07 ~37 EUR, FlixBus ~34 EUR |
+| paris -> bruxelles | 2.0 s | 253 | 1,318 | TGV 1h37, FlixBus ~18 EUR, bus+TGV via Lille |
+| paris -> lyon | 2.9 s | 439 | 2,122 | TGV 1h50 ~30 EUR, FlixBus ~28 EUR |
+| paris -> marseille | 3.8 s | 421 | 2,419 | OUIGO 3h18 ~49 EUR, INOUI 3h04 ~99 EUR |
+| lille -> nice | 1.9 s | 133 | 158 | train + bus via Marseille, 8h18 |
+| bordeaux -> madrid | 0.3 s | 25 | 3 | FlixBus 8h15 |
 
 Kiwi.com already does "virtual interlining": it combines separate tickets across airlines and adds
 its own guarantee. What this project adds is **multi-modal positioning**: train or bus to an
@@ -251,8 +299,15 @@ as a criterion instead of hiding it.
 
 - **The web app is single-process and unauthenticated.** Caches and budgets are in memory.
   Multiple workers need Redis for both, and a public deployment needs per-client rate limits.
-- **Places come from the mock catalog.** `/api/places` lists the mock's city groups. The real
-  places database exists (see "Places database") but is not wired into search or the web app yet.
+- **Real mode gaps (M2):**
+  - **Missing operators:** Eurostar (Paris-Brussels/London), Renfe and ONCF aren't in the
+    imported feeds.
+  - **No real flights yet:** only Duffel test mode.
+  - **Split cities:** Trainline lists some airport stations under their own town (the Orly
+    station is in `orly`, not `paris`); a curated city-merge table would fix that.
+  - **Tickets:** every GTFS leg is its own ticket.
+  - **Speed:** Paris searches take 2-4 s, from one SQLite query per (pair, feed, service date).
+    Batching per origin node is the obvious next optimisation.
 
 - **Same-day only.** Legs are fetched for the request date, so an overnight bus the evening before
   is not found.
@@ -265,8 +320,9 @@ as a criterion instead of hiding it.
   slow. Until then, `SearchRequest.max_routes` (default 5000) caps enumeration and the result says so
   when the cap is hit.
 - **O(n^2) Pareto filter.** Replace it with a sort-based skyline if fronts grow to thousands.
-- **Ties stay in the front.** Equal criteria vectors are all kept. Add de-duplication or
-  secondary tie-breakers (departure time, carrier) once real data shows clusters.
+- **Ties keep only the earliest departure.** Real timetables showed clusters of options with equal
+  price, duration and transfers; the front keeps the earliest of each. Later equivalent departures
+  are not listed yet.
 
 ## Gemini's input
 

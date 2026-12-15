@@ -4,6 +4,7 @@
     uv run every-travel-data fetch trainline --refresh
     uv run every-travel-data build-places          # data/places.sqlite from Trainline + OurAirports
     uv run every-travel-data places "bruxel"       # search cities in the built database
+    uv run every-travel-data build-timetables      # data/timetables.sqlite from SNCF + FlixBus GTFS
 """
 
 from __future__ import annotations
@@ -13,12 +14,21 @@ import sys
 from pathlib import Path
 
 from .fetch import fetch
+from .gtfs import build_timetables
 from .places import DEFAULT_COUNTRIES, PlacesCatalog, build_places, read_ourairports, read_trainline
 from .sources import SOURCES, data_dir, raw_path
 
 
 def places_path() -> Path:
     return data_dir() / "places.sqlite"
+
+
+def timetables_path() -> Path:
+    return data_dir() / "timetables.sqlite"
+
+
+# GTFS feeds imported by build-timetables: (source name, stop-mapping kind).
+GTFS_FEEDS = (("sncf", "sncf"), ("flixbus", "generic"))
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
@@ -50,6 +60,27 @@ def cmd_build_places(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_build_timetables(args: argparse.Namespace) -> int:
+    feeds = [(name, kind, raw_path(SOURCES[name])) for name, kind in GTFS_FEEDS]
+    missing = [name for name, _, path in feeds if not path.exists()]
+    if missing:
+        print(f"missing sources: {', '.join(missing)} (run `every-travel-data fetch {' '.join(missing)}`)",
+              file=sys.stderr)
+        return 1
+    catalog = PlacesCatalog(places_path())
+    try:
+        reports = build_timetables(catalog, feeds, timetables_path())
+    finally:
+        catalog.close()
+    for r in reports:
+        print(f"{r.feed}: {r.trips} trips, {r.stop_times} stop times; stops: {r.stops_matched} by code, "
+              f"{r.stops_by_distance} by distance, {r.stops_synthetic} synthetic, {r.stops_dropped} dropped")
+        if r.dropped_examples:
+            print(f"  dropped e.g.: {', '.join(r.dropped_examples[:6])}")
+    print(f"built {timetables_path()} (full stop matching report in its match_report table)")
+    return 0
+
+
 def cmd_places(args: argparse.Namespace) -> int:
     catalog = PlacesCatalog(places_path())
     try:
@@ -77,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--countries", default=",".join(DEFAULT_COUNTRIES), help="ISO codes, comma-separated")
     p.set_defaults(func=cmd_build_places)
 
+    p = sub.add_parser("build-timetables", help="build the timetables database (needs build-places)")
+    p.set_defaults(func=cmd_build_timetables)
+
     p = sub.add_parser("places", help="search cities in the places database")
     p.add_argument("query")
     p.add_argument("--limit", type=int, default=10)
@@ -84,6 +118,10 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_places)
 
     args = parser.parse_args(argv)
+    # Windows consoles default to cp1252; station names like 'Bucureşti' must not crash the output.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     for name in getattr(args, "sources", None) or []:
         if name not in SOURCES:
             parser.error(f"unknown source {name!r} (choose from {', '.join(SOURCES)})")

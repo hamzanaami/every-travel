@@ -42,6 +42,7 @@ from every_travel.providers.base import Provider
 from every_travel.providers.duffel import TOKEN_ENV, DuffelProvider, is_test_token, token_from_env
 from every_travel.providers.gateway import CallBudget, LegCache, ProviderGateway
 from every_travel.providers.mock import CITY_NAMES, NODES, MockProvider
+from every_travel.realdata import RealData, open_real_data
 from every_travel.search import SearchEngine
 
 log = logging.getLogger(__name__)
@@ -79,8 +80,28 @@ class ProviderSlot:
         )
 
 
-def build_slots(use_duffel: bool, allow_live: bool, token: str | None) -> tuple[list[ProviderSlot], list[str]]:
+def build_slots(
+    use_duffel: bool, allow_live: bool, token: str | None, *, real: RealData | None = None
+) -> tuple[list[ProviderSlot], list[str]]:
     """Long-lived providers for the app, plus notes to show in the UI."""
+    if real is not None:
+        slots = [
+            ProviderSlot(real.gtfs, LegCache(MOCK_CACHE_TTL_SECONDS)),
+            ProviderSlot(real.transfer, LegCache(MOCK_CACHE_TTL_SECONDS)),
+        ]
+        notes = real.notes()
+        if not use_duffel or token is None:
+            return slots, [*notes, "No flights: start with --duffel and DUFFEL_ACCESS_TOKEN set to add them."]
+        if not is_test_token(token) and not allow_live:
+            raise ConfigError(
+                f"{TOKEN_ENV} is a live token. Live searches can incur Duffel fees; pass --allow-live to use it."
+            )
+        mode = "test mode (fake Duffel Airways data)" if is_test_token(token) else "LIVE mode"
+        slots.append(ProviderSlot(
+            DuffelProvider(token), LegCache(DUFFEL_CACHE_TTL_SECONDS),
+            budget=CallBudget(DUFFEL_CALLS_PER_HOUR, 3600), max_calls_per_search=DUFFEL_MAX_CALLS,
+        ))
+        return slots, [*notes, f"Flights from Duffel, {mode}."]
     all_mock = "Demo data: every carrier, time and price is invented (Paris -> Casablanca scenario)."
     if not use_duffel:
         return [ProviderSlot(MockProvider(), LegCache(MOCK_CACHE_TTL_SECONDS))], [all_mock]
@@ -126,18 +147,19 @@ class SearchQuery(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    origin: str = Field(pattern=r"^[A-Za-z]{3}$")
-    destination: str = Field(pattern=r"^[A-Za-z]{3}$")
+    # A city code (mock: PAR; real: paris) or the start of a city name; the server resolves it.
+    origin: str = Field(min_length=2, max_length=80, pattern=r"^[^\x00-\x1f]+$")
+    destination: str = Field(min_length=2, max_length=80, pattern=r"^[^\x00-\x1f]+$")
     date: dt.date
     max_positioning_minutes: int = Field(default=180, ge=0, le=360)
     max_legs: int = Field(default=4, ge=1, le=6)
     value_of_time_per_hour: Decimal = Field(default=Decimal(15), ge=0, le=1000)
     self_transfer_penalty: Decimal = Field(default=Decimal(0), ge=0, le=1000)
 
-    def to_request(self) -> SearchRequest:
+    def to_request(self, origin: str, destination: str) -> SearchRequest:
         return SearchRequest(
-            origin=self.origin.upper(),
-            destination=self.destination.upper(),
+            origin=origin,
+            destination=destination,
             date=self.date,
             max_positioning_minutes=self.max_positioning_minutes,
             max_legs=self.max_legs,
@@ -221,9 +243,65 @@ def places() -> list[Place]:
     ]
 
 
-def create_app(slots: list[ProviderSlot], notes: list[str] | None = None) -> FastAPI:
+class MockDirectory:
+    """Places of the demo catalog: a handful of codes (PAR, CAS, ...)."""
+
+    mode = "demo"
+    defaults = ("PAR", "CAS")
+
+    def __init__(self) -> None:
+        self._nodes = {n.id: n for n in NODES}
+
+    def search(self, q: str | None) -> list[Place]:
+        return places()
+
+    def resolve(self, text: str) -> str:
+        t = text.strip()
+        for p in places():
+            if t.upper() == p.code or t.casefold() == p.name.casefold():
+                return p.code
+        raise ValueError(f"unknown city: {text}")
+
+    def node(self, node_id: str) -> Node | None:
+        return self._nodes.get(node_id)
+
+
+class RealDirectory:
+    """Places of the real database; only stations with service (plus airports) are listed."""
+
+    mode = "real"
+    defaults = ("paris", "bordeaux")
+
+    def __init__(self, real: RealData) -> None:
+        self.real = real
+
+    def search(self, q: str | None) -> list[Place]:
+        q = (q or "").strip()
+        if len(q) < 2:
+            return []
+        groups = self.real.places.search_groups(q, limit=12)
+        exact = self.real.places.group(q)
+        if exact is not None and all(g.id != exact.id for g in groups):
+            groups.insert(0, exact)
+        out = []
+        for g in groups:
+            nodes = self.real.gtfs._group_nodes(g.id)
+            if nodes:
+                out.append(Place(code=g.id, name=f"{g.name} ({g.country})", nodes=nodes))
+        return out[:10]
+
+    def resolve(self, text: str) -> str:
+        return self.real.resolve_group(text)
+
+    def node(self, node_id: str) -> Node | None:
+        return self.real.timetables.extra_nodes.get(node_id) or self.real.places.get_node(node_id)
+
+
+def create_app(
+    slots: list[ProviderSlot], notes: list[str] | None = None, *, directory: MockDirectory | RealDirectory | None = None
+) -> FastAPI:
     notes = list(notes or [])
-    node_index = {n.id: n for n in NODES}
+    directory = directory or MockDirectory()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -249,15 +327,19 @@ def create_app(slots: list[ProviderSlot], notes: list[str] | None = None) -> Fas
 
     @app.get("/api/health")
     async def health() -> dict[str, object]:
-        return {"status": "ok", "providers": [s.provider.name for s in slots], "notes": notes}
+        return {"status": "ok", "providers": [s.provider.name for s in slots], "notes": notes,
+                "mode": directory.mode, "defaults": list(directory.defaults)}
 
     @app.get("/api/places")
-    async def get_places() -> list[Place]:
-        return places()
+    async def get_places(q: str | None = None) -> list[Place]:
+        return await asyncio.to_thread(directory.search, q)
 
     @app.post("/api/search")
     async def search(query: SearchQuery) -> SearchResponse:
-        request = query.to_request()
+        try:
+            request = query.to_request(directory.resolve(query.origin), directory.resolve(query.destination))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         if request.origin == request.destination:
             raise HTTPException(422, "Origin and destination must differ.")
         engine = SearchEngine([slot.gateway() for slot in slots])
@@ -270,6 +352,9 @@ def create_app(slots: list[ProviderSlot], notes: list[str] | None = None) -> Fas
             log.warning("search %s -> %s on %s timed out after %ss", request.origin, request.destination,
                         request.date, SEARCH_TIMEOUT_SECONDS)
             raise HTTPException(504, "The search took too long. Try again or narrow it.") from exc
+        used = {n for o in result.options for leg in o.route.legs for n in (leg.origin, leg.destination)}
+        used |= set(result.stats.candidate_nodes)
+        node_index = {nid: node for nid in used if (node := directory.node(nid)) is not None}
         return to_response(result, node_index, notes)
 
     @app.get("/", include_in_schema=False)
@@ -295,15 +380,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--duffel", action="store_true", help=f"use Duffel for flights ({TOKEN_ENV})")
     parser.add_argument("--allow-live", action="store_true", help="allow a live (billable) Duffel token")
+    parser.add_argument("--real", action="store_true", help="real places and timetables (every-travel-data)")
     args = parser.parse_args(argv)
     load_dotenv()  # .env in the working directory; never overrides variables already set
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
 
+    real = None
     try:
-        slots, notes = build_slots(args.duffel, args.allow_live, token_from_env())
-    except ConfigError as exc:
+        real = open_real_data() if args.real else None
+        slots, notes = build_slots(args.duffel, args.allow_live, token_from_env(), real=real)
+    except (ConfigError, FileNotFoundError, ValueError) as exc:
+        if real is not None:
+            real.close()
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    directory = RealDirectory(real) if real is not None else MockDirectory()
     if not _is_loopback(args.host):
         print(
             f"warning: listening on {args.host}, reachable from other machines. There is no "
@@ -315,7 +406,11 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
-    uvicorn.run(create_app(slots, notes), host=args.host, port=args.port)
+    try:
+        uvicorn.run(create_app(slots, notes, directory=directory), host=args.host, port=args.port)
+    finally:
+        if real is not None:
+            real.close()
     return 0
 
 

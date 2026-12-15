@@ -119,7 +119,10 @@ class SearchEngine:
         dest_ids = {n.id for n in dest_nodes}
         routes, rejected, truncated = self._stitch(legs, origin_ids, dest_ids, request)
         front = pareto_front(routes, key=lambda r: r.criteria)
-        front.sort(key=lambda r: (r.total_price, r.duration_minutes, r.self_transfers))
+        # Real timetables give many options with identical criteria (same estimated fare and
+        # duration at different hours): keep the earliest departure of each.
+        front.sort(key=lambda r: (r.total_price, r.duration_minutes, r.self_transfers, r.depart.astimezone(dt.UTC)))
+        front = [r for i, r in enumerate(front) if i == 0 or r.criteria != front[i - 1].criteria]
         labels = label_options(front, request)
 
         options = tuple(
@@ -219,6 +222,11 @@ class SearchEngine:
             mid_ticket = not last.ends_ticket
             if len(path) >= request.max_legs and not mid_ticket:
                 return
+            # Waiting is free, so among single-ticket legs of the same mode to the same node, one that
+            # arrives no earlier and costs no less than an already-taken one can't improve any
+            # criterion (price, duration, self-transfers): skip it. This stops the DFS from trying
+            # every later shuttle or identical train. A tight earlier leg doesn't count as better.
+            kept: dict[tuple[str, str, str], list[Leg]] = defaultdict(list)
             for nxt in by_origin.get(last.destination, ()):
                 # A multi-leg ticket (e.g. one Duffel offer) is priced as a whole: ride it in full,
                 # and never board it mid-way.
@@ -235,6 +243,15 @@ class SearchEngine:
                 if conn is None:
                     rejected += 1  # feasible in time, but under the minimum buffer
                     continue
+                if not mid_ticket and nxt.ticket_legs == 1:
+                    key = (nxt.destination, nxt.mode.value, nxt.currency)
+                    if any(
+                        k.price <= nxt.price and elapsed(k.arrive, nxt.arrive).total_seconds() >= 0
+                        for k in kept[key]
+                    ):
+                        continue
+                    if not conn.tight:
+                        kept[key].append(nxt)
                 yield from extend([*path, nxt], [*conns, conn], visited | {nxt.destination})
 
         starts = (

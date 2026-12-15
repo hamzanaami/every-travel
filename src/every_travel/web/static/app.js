@@ -50,15 +50,45 @@ const placeName = (id) => (nodes[id] ? nodes[id].name : id);
 
 // -- form --------------------------------------------------------------------------------------
 
-async function loadPlaces() {
-  const res = await fetch("/api/places");
+// City fields are free text with suggestions: the server resolves a code ("paris", "PAR") or the
+// start of a name ("Bordea"). In demo mode the few places are listed up front; with real data,
+// suggestions are fetched as you type.
+let mode = "demo";
+
+function fillList(input, places) {
+  $(`${input.id}-list`).replaceChildren(
+    ...places.map((p) => h("option", { value: p.code }, `${p.name} · ${p.nodes.length} station(s)/airport(s)`)));
+}
+
+async function fetchPlaces(q) {
+  const res = await fetch(`/api/places${q ? `?q=${encodeURIComponent(q)}` : ""}`);
   if (!res.ok) throw new Error(`Could not load places (${res.status}).`);
-  const places = await res.json();
-  for (const select of [$("origin"), $("destination")]) {
-    select.replaceChildren(...places.map((p) => h("option", { value: p.code }, `${p.name} (${p.code})`)));
+  return res.json();
+}
+
+async function loadPlaces() {
+  const health = await (await fetch("/api/health")).json();
+  mode = health.mode || "demo";
+  const [from, to] = health.defaults || ["", ""];
+  $("origin").value = from;
+  $("destination").value = to;
+  if (mode === "demo") {
+    const places = await fetchPlaces();
+    for (const input of [$("origin"), $("destination")]) fillList(input, places);
+    return;
   }
-  $("origin").value = places.some((p) => p.code === "PAR") ? "PAR" : places[0]?.code;
-  $("destination").value = places.some((p) => p.code === "CAS") ? "CAS" : places[1]?.code;
+  for (const input of [$("origin"), $("destination")]) {
+    let timer = null, last = "";
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const q = input.value.trim();
+        if (q.length < 2 || q === last) return;
+        last = q;
+        try { fillList(input, await fetchPlaces(q)); } catch { /* suggestions are optional */ }
+      }, 200);
+    });
+  }
 }
 
 function initForm() {
@@ -86,8 +116,8 @@ let inflight = null;
 
 async function runSearch() {
   const body = {
-    origin: $("origin").value,
-    destination: $("destination").value,
+    origin: $("origin").value.trim(),
+    destination: $("destination").value.trim(),
     date: $("date").value,
     max_positioning_minutes: Number($("positioning").value),
     max_legs: Number($("max-legs").value),
@@ -95,7 +125,8 @@ async function runSearch() {
     self_transfer_penalty: $("penalty").value || "0",
   };
   if (!body.date) return setStatus("Pick a date.", true);
-  if (body.origin === body.destination) return setStatus("Origin and destination must differ.", true);
+  if (body.origin.length < 2 || body.destination.length < 2) return setStatus("Type a city for From and To.", true);
+  if (body.origin.toLowerCase() === body.destination.toLowerCase()) return setStatus("Origin and destination must differ.", true);
 
   const url = new URL(location.href);
   url.search = new URLSearchParams({ from: body.origin, to: body.destination, date: body.date }).toString();
@@ -114,6 +145,11 @@ async function runSearch() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(errorText(data, res.status));
+    // Show and share the resolved city codes ("Bordea" -> "bordeaux").
+    $("origin").value = data.request.origin;
+    $("destination").value = data.request.destination;
+    url.search = new URLSearchParams({ from: data.request.origin, to: data.request.destination, date: body.date }).toString();
+    history.replaceState(null, "", url);
     render(data);
   } catch (err) {
     if (err.name === "AbortError") return;
@@ -249,9 +285,8 @@ function renderMeta(data) {
 /** A link like /?from=PAR&to=CAS&date=2027-01-15 fills the form and runs the search. */
 function applyUrl() {
   const q = new URLSearchParams(location.search);
-  const known = (sel, v) => v && [...sel.options].some((o) => o.value === v.toUpperCase());
-  if (known($("origin"), q.get("from"))) $("origin").value = q.get("from").toUpperCase();
-  if (known($("destination"), q.get("to"))) $("destination").value = q.get("to").toUpperCase();
+  if (q.get("from")) $("origin").value = q.get("from").slice(0, 80);
+  if (q.get("to")) $("destination").value = q.get("to").slice(0, 80);
   if (/^\d{4}-\d{2}-\d{2}$/.test(q.get("date") || "")) $("date").value = q.get("date");
   if (q.has("from") || q.has("to") || q.has("date")) runSearch();
 }

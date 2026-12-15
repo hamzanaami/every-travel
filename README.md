@@ -33,10 +33,16 @@ behind it: `GET /api/places`, `POST /api/search`, `GET /api/health` (docs at `/d
 uv run every-travel-data fetch              # downloads Trainline, OurAirports, SNCF and FlixBus data (~70 MB) into data/raw/
 uv run every-travel-data build-places       # builds data/places.sqlite (cities, stations, airports)
 uv run every-travel-data places paris --nodes
+uv run every-travel-data build-timetables   # builds data/timetables.sqlite from SNCF + FlixBus (~20 s)
+
+uv run every-travel paris bordeaux 2027-01-15 --real          # real trains and buses
+uv run every-travel-web --real                                # web app on real data (type a city)
+uv run every-travel-web --real --duffel                       # + flights from Duffel test mode
 ```
 
 `data/` is git-ignored. Set `EVERY_TRAVEL_DATA_DIR` to keep it elsewhere. Sources, licences and
-attribution are listed in `src/every_travel/data/sources.py`. The search doesn't use this data yet.
+attribution are listed in `src/every_travel/data/sources.py`. Train and bus prices are
+distance-based estimates (shown with ~ or ≈): GTFS feeds carry no fares.
 
 ## Real flights from Duffel (optional)
 
@@ -58,6 +64,7 @@ Without the token, `--duffel` falls back to mock flights. Live tokens are refuse
 - `src/every_travel/`: domain models, provider interface, mock provider, search engine, CLI.
 - `src/every_travel/web/`: FastAPI app and the static single-page UI (no build step).
 - `src/every_travel/data/`: open-data download (`every-travel-data`), places database builder and catalog; curated airport-to-city links.
+  GTFS importer (`gtfs.py`); providers `providers/gtfs.py` (timetables) and `providers/transfer.py` (estimated city transfers); `realdata.py` opens them.
 - `tests/`: unit tests (no network).
 - `tools/gemini-mcp/`: local MCP server that gives Claude Code a Gemini second opinion. See its README.
 - `ARCHITECTURE.md`: decisions, data-source reality, Gemini's input.

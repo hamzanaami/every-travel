@@ -87,7 +87,7 @@ def test_bad_queries_are_rejected(client, payload, status):
 
 def test_unknown_group_message_is_readable(client):
     detail = client.post("/api/search", json={**QUERY, "origin": "XYZ"}).json()["detail"]
-    assert detail == "unknown origin city group: XYZ"
+    assert detail == "unknown city: XYZ"
 
 
 def test_build_slots_without_token_falls_back_to_mock():
