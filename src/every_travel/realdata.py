@@ -5,10 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from .data.places import PlacesCatalog
+from .data.places import Group, PlacesCatalog, normalize
 from .data.sources import SOURCES, data_dir
 from .providers.gtfs import GtfsProvider, Timetables
+from .models import Node, NodeKind
 from .providers.transfer import CityTransferProvider
+
+CANDIDATES = 200  # prefix matches ranked before keeping the served ones
 
 
 @dataclass
@@ -18,15 +21,40 @@ class RealData:
     gtfs: GtfsProvider
     transfer: CityTransferProvider
 
-    def resolve_group(self, query: str) -> str:
-        """A group id as typed ('paris'), else the biggest city whose name starts with `query`."""
+    def search_cities(self, query: str, limit: int = 10) -> list[tuple[Group, list[Node]]]:
+        """Served cities (trains, buses or an airport) whose name starts with `query`, best first.
+
+        Ranking: exact name or code first, then cities with an airport, then the most served
+        stations. "cas" gives Casablanca, not the village with the most (unserved) stations.
+        """
         q = query.strip()
-        if self.places.group(q) is not None or q in self.timetables.extra_groups:
+        if len(q) < 2:
+            return []
+        candidates = self.places.search_groups(q, limit=CANDIDATES)
+        exact = self.places.group(q)
+        if exact is not None and all(g.id != exact.id for g in candidates):
+            candidates.insert(0, exact)
+        wanted = normalize(q)
+        ranked = []
+        for g in candidates:
+            nodes = self.gtfs._group_nodes(g.id)
+            if not nodes:
+                continue
+            airports = sum(1 for n in nodes if n.kind is NodeKind.AIRPORT)
+            key = (g.id != q, normalize(g.name) != wanted, airports == 0, -(len(nodes) - airports), g.name)
+            ranked.append((key, g, nodes))
+        ranked.sort(key=lambda r: r[0])
+        return [(g, nodes) for _, g, nodes in ranked[:limit]]
+
+    def resolve_group(self, query: str) -> str:
+        """A group id as typed ('paris'), else the best served city whose name starts with `query`."""
+        q = query.strip()
+        if q in self.timetables.extra_groups:
             return q
-        found = self.places.search_groups(q, limit=1)
+        found = self.search_cities(q, limit=1)
         if not found:
-            raise ValueError(f"no city matches {query!r}")
-        return found[0].id
+            raise ValueError(f"no city with trains, buses or an airport matches {query!r}")
+        return found[0][0].id
 
     def node_name(self, node_id: str) -> str:
         node = self.timetables.extra_nodes.get(node_id) or self.places.get_node(node_id)

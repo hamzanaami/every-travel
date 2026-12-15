@@ -198,11 +198,23 @@ function render(data) {
 
   const results = $("results");
   const children = [];
-  if (data.warnings.length) {
-    children.push(h("ul", { class: "warnings result-warnings" }, data.warnings.map((w) => h("li", {}, w))));
+  const nearby = data.nearby_dates || [];
+  // With date suggestions, the buttons below say it better than the text warnings.
+  const warnings = nearby.length ? data.warnings.filter((w) => !w.startsWith("Nearest days") && !w.startsWith("No route")) : data.warnings;
+  if (warnings.length) {
+    children.push(h("ul", { class: "warnings result-warnings" }, warnings.map((w) => h("li", {}, w))));
   }
-  if (!data.options.length) {
-    children.push(h("div", { class: "card empty" }, "No route found. Try a longer hub radius in Options, or another date."));
+  if (!data.options.length && nearby.length) {
+    const day = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+    children.push(h("div", { class: "card empty" },
+      h("p", {}, `No route on ${day(data.request.date)}. The nearest days with a route:`),
+      h("div", { class: "nearby" }, nearby.map((iso) => {
+        const b = h("button", { type: "button", class: "nearby-day" }, day(iso));
+        b.addEventListener("click", () => { $("date").value = iso; runSearch(); });
+        return b;
+      }))));
+  } else if (!data.options.length) {
+    children.push(h("div", { class: "card empty" }, "No route found, even on the days around it. Try a longer hub radius in Options, or another date."));
   }
   data.options.forEach((opt, i) => children.push(renderOption(opt, data.request.date, i)));
   results.replaceChildren(...children);

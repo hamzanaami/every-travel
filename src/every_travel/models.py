@@ -293,6 +293,9 @@ class SearchStats(_Frozen):
 class SearchResult(_Frozen):
     request: SearchRequest
     options: tuple[RouteOption, ...]
+    nearby_dates: tuple[dt.date, ...] = Field(
+        default=(), description="When nothing is found: the closest days before and after that have a route.",
+    )
     warnings: tuple[str, ...] = ()
     providers: tuple[ProviderStats, ...] = ()
     stats: SearchStats = SearchStats()

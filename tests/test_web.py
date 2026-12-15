@@ -159,3 +159,8 @@ def test_modes_and_ride_limit_reach_the_engine(client):
     assert direct["options"] and all(len(o["legs"]) == 1 for o in direct["options"])
     no_flights = client.post("/api/search", json={**QUERY, "modes": ["train", "bus"]}).json()
     assert all(leg["mode"] != "flight" for o in no_flights["options"] for leg in o["legs"])
+
+
+def test_response_lists_nearby_dates(client):
+    body = client.post("/api/search", json=QUERY).json()
+    assert body["nearby_dates"] == []  # routes found: nothing to suggest

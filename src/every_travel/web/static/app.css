@@ -160,6 +160,11 @@ button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-v
 .explain h2 { font-size: 1rem; margin: 0 0 6px; }
 .explain p { margin: 0; color: var(--muted); font-size: .9rem; }
 .empty { padding: 24px; text-align: center; color: var(--muted); }
+.empty p { margin: 0 0 12px; }
+.nearby { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.nearby-day { padding: 8px 16px; border-radius: 8px; border: 1px solid var(--accent); background: transparent;
+  color: var(--accent); font: inherit; cursor: pointer; }
+.nearby-day:hover { background: var(--accent); color: var(--bg, #111); }
 .foot { color: var(--muted); font-size: .8rem; padding-top: 24px; padding-bottom: 32px; }
 
 @media (max-width: 760px) {
