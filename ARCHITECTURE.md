@@ -208,8 +208,39 @@ the fake airline Duffel Airways (ZZ).
 | Skyscanner | Partner-only | none |
 | Duffel | Self-serve, free test mode. Live: $3 per order plus fees on excess searches | first flight adapter |
 | GTFS feeds (SNCF, SNCB, ...) | Open schedules, **no fares** | ground timetables; fares stay labelled estimates |
-| Navitia | Journey planning API over GTFS | ground legs / reach times |
-| FlixBus | Affiliate-only | none for now; bus fares are estimates |
+| Navitia | Journey planning API over GTFS; free tier 5,000 requests/month | too small for our query fan-out |
+| FlixBus API | Affiliate-only | none; its open GTFS timetable is used instead (below) |
+| Travelpayouts / Aviasales Data API | Free with a partner account; cached cheapest prices (~48 h) | candidate flight-price estimate |
+
+**Downloaded open data (checked 2026-12-15, see `src/every_travel/data/sources.py`):**
+
+| Source | Content | Licence | Notes |
+|---|---|---|---|
+| Trainline `stations.csv` | 71,868 stations and cities, UIC codes, city parents | ODbL | city parents are incomplete (CDG not under Paris, Moroccan cities have no stations) |
+| OurAirports `airports.csv` | 86,530 airports with IATA codes | public domain | no timezone column: derived from country, with region overrides (Canaries, Azores, Madeira) |
+| SNCF "Horaires SNCF" GTFS | TGV, Intercités, TER; 8,388 stops; 2026-12-14 to 2027-05-31 | ODbL | **only `calendar_dates.txt`** (no `calendar.txt`), no `stop_timezone` (agency: Europe/Paris), no fares; StopArea ids carry the UIC8 code (`StopArea:OCE87686006`), which matches Trainline's `uic8_sncf` exactly |
+| FlixBus/FlixTrain Europe GTFS | 2,161 stops; 2026-12-13 to 2027-06-13 | ODbL | both calendar files; `stop_timezone` on every stop (agency timezone is UTC); no fares; stop ids are UUIDs that Trainline's `flixbus_id` does not match, so stops are matched by location. Direct trips reach Algeciras from Bordeaux, Bayonne and Madrid |
+| ONCF (Morocco) | only an unofficial third-party GTFS, expired end of 2025 | ODbL | not used: Moroccan trains and the Strait ferries will be a small curated timetable |
+
+## Places database
+
+`every-travel-data build-places` turns Trainline and OurAirports into `data/places.sqlite`
+(git-ignored, ~3 s) with `groups` (cities) and `nodes` (stations, airports). Each node belongs to
+exactly one group, by deterministic rules (never fuzzy name matching):
+
+1. A station walks its `parent_station_id` chain up to an `is_city` row.
+2. An airport uses the curated `src/every_travel/data/curated/airport_groups.csv` (IATA -> city slug) when listed;
+   otherwise the city with the most stations within 30 km (ties: nearest), so CDG joins Paris
+   rather than Roissy-en-France; otherwise it is its own group (`airport-xyz`).
+3. A station without a city: an airport station joins its airport's group within 3 km; any other
+   station joins the nearest city or station group within 3 km, else starts its own group. Only
+   airport stations use the airport rule, so Beauvais town stops don't end up in Paris via BVA.
+4. A city with no station (Trainline's Moroccan cities) becomes a node itself (kind `city`), even
+   when the city has an airport, so curated ground legs have somewhere to arrive.
+
+Group ids are Trainline city slugs (`paris`, `bruxelles`, `casablanca`), disambiguated with the row
+id on the few slug clashes. The default scope is FR, BE, ES, MA (`--countries` to change it).
+The database is not yet wired into the search: that comes with the GTFS provider (milestone M2).
 
 Kiwi.com already does "virtual interlining": it combines separate tickets across airlines and adds
 its own guarantee. What this project adds is **multi-modal positioning**: train or bus to an
@@ -220,8 +251,8 @@ as a criterion instead of hiding it.
 
 - **The web app is single-process and unauthenticated.** Caches and budgets are in memory.
   Multiple workers need Redis for both, and a public deployment needs per-client rate limits.
-- **Places come from the mock catalog.** `/api/places` lists the mock's city groups. A real
-  place search (Navitia, an airport/station dataset) is needed before other cities work.
+- **Places come from the mock catalog.** `/api/places` lists the mock's city groups. The real
+  places database exists (see "Places database") but is not wired into search or the web app yet.
 
 - **Same-day only.** Legs are fetched for the request date, so an overnight bus the evening before
   is not found.

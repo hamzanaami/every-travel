@@ -19,3 +19,6 @@ build/
 Thumbs.db
 .vscode/
 .idea/
+
+# Downloaded open data and built databases (rebuild with every-travel-data)
+/data/

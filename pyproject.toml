@@ -18,6 +18,7 @@ dependencies = [
 every-travel = "every_travel.cli:main"
 every-travel-duffel-smoke = "every_travel.smoke:main"
 every-travel-web = "every_travel.web.app:main"
+every-travel-data = "every_travel.data.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]
