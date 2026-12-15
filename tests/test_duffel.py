@@ -216,3 +216,81 @@ async def test_search_with_duffel_flights_and_mock_ground_legs():
     # Duffel is only asked about airport pairs; the ground legs stay with the mock.
     assert gateway.queries > 0
     assert all(leg.mode is Mode.FLIGHT for o in result.options for leg in o.route.legs if leg.provider == "duffel")
+
+
+# -- pacing ------------------------------------------------------------------------------------
+
+
+def _limited(remaining, reset_in_s):
+    reset = email.utils.format_datetime(NOW + dt.timedelta(seconds=reset_in_s), usegmt=True)
+    return {"ratelimit-limit": "60", "ratelimit-remaining": str(remaining), "ratelimit-reset": reset}
+
+
+async def test_waits_for_reset_when_no_request_is_left():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(201, json=FIXTURE, headers=_limited(0, 4))
+
+    provider, sleeps = make_provider(handler)
+    await provider.search_legs(N["ORY"], N["CMN"], DATE)
+    assert sleeps == []  # the first request goes straight out
+    await provider.search_legs(N["ORY"], N["CMN"], DATE)
+    assert sleeps == [4.0] and len(calls) == 2  # paused instead of earning a 429
+
+
+async def test_distant_reset_reports_quota_without_sending():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(201, json=FIXTURE, headers=_limited(0, 300))
+
+    provider, sleeps = make_provider(handler)
+    await provider.search_legs(N["ORY"], N["CMN"], DATE)
+    with pytest.raises(QuotaExceeded, match="resets in 300 s"):
+        await provider.search_legs(N["ORY"], N["CMN"], DATE)
+    assert len(calls) == 1 and sleeps == []
+
+
+async def test_requests_left_are_sent_without_waiting():
+    provider, sleeps = make_provider(lambda r: httpx.Response(201, json=FIXTURE, headers=_limited(5, 30)))
+    for _ in range(3):
+        await provider.search_legs(N["ORY"], N["CMN"], DATE)
+    assert sleeps == []
+
+
+async def test_at_most_two_requests_in_flight():
+    import asyncio
+
+    active = peak = 0
+
+    async def handler(request):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return httpx.Response(201, json={"data": {"offers": []}})
+
+    provider, _ = make_provider(handler)
+    pairs = [(N[a], N["CMN"]) for a in ("ORY", "CDG", "LIL", "BRU")]
+    await asyncio.gather(*(provider.search_legs(a, b, DATE) for a, b in pairs * 2))
+    assert peak == 2
+
+
+async def test_duffel_is_only_asked_about_main_hops():
+    asked = []
+
+    def handler(request):
+        s = json.loads(request.content)["data"]["slices"][0]
+        asked.append((s["origin"], s["destination"]))
+        return _routes_handler(request)
+
+    provider, _ = make_provider(handler)
+    engine = SearchEngine([MockProvider(include_flights=False), ProviderGateway(provider)])
+    await engine.search(SearchRequest(origin="PAR", destination="CAS", date=DATE))
+    assert ("ORY", "CMN") in asked and ("LIL", "CMN") in asked  # main hops, from hubs too
+    # Positioning hops (Paris airports -> a hub near Paris) are left to ground transport.
+    assert not [(o, d) for o, d in asked if o in ("CDG", "ORY") and d in ("LIL", "BRU", "CRL", "AMS")]

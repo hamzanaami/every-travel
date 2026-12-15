@@ -67,8 +67,9 @@ class DuffelProvider:
         max_connections: int = 1,
         max_offers_per_pair: int = 50,
         supplier_timeout_ms: int = 20_000,
-        max_retries: int = 2,
-        max_retry_wait_s: float = 10.0,
+        max_retries: int = 3,
+        max_retry_wait_s: float = 20.0,
+        max_in_flight: int = 2,
         client: httpx.AsyncClient | None = None,
         sleep: Callable[[float], Any] = asyncio.sleep,
         now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
@@ -82,6 +83,11 @@ class DuffelProvider:
         self.supplier_timeout_ms = supplier_timeout_ms
         self.max_retries = max_retries
         self.max_retry_wait_s = max_retry_wait_s
+        # Duffel's rate limit is per token, so pacing lives here, shared by every search:
+        # few requests in flight, and a pause when Duffel says none are left (see _wait_for_quota).
+        self._in_flight = asyncio.Semaphore(max_in_flight)
+        self._remaining: int | None = None
+        self._reset_at: dt.datetime | None = None
         self.test_mode = is_test_token(token)
         self._sleep = sleep
         self._now = now
@@ -141,14 +147,46 @@ class DuffelProvider:
     # -- HTTP ----------------------------------------------------------------------------------
 
     async def _post(self, path: str, *, params: dict[str, str], json: dict[str, Any]) -> dict[str, Any]:
+        async with self._in_flight:
+            return await self._post_paced(path, params=params, json=json)
+
+    async def _wait_for_quota(self) -> None:
+        """Pause until the reset when Duffel's last answer said no request is left.
+
+        Waiting a few seconds beats sending a request that is sure to get a 429. A reset too far
+        away is reported as a quota problem straight away instead of blocking the search.
+        """
+        if self._remaining is None or self._remaining > 0 or self._reset_at is None:
+            return
+        wait = max(0.0, (self._reset_at - self._now()).total_seconds())
+        if wait > self.max_retry_wait_s:
+            raise QuotaExceeded(f"Duffel rate limit reached; it resets in {wait:.0f} s")
+        if wait > 0:
+            await self._sleep(wait)
+        self._remaining = None  # a new window: unknown until the next answer
+
+    def _note_rate_limit(self, resp: httpx.Response) -> None:
+        raw = resp.headers.get("ratelimit-remaining")
+        reset = self._reset_time(resp)
+        if raw is None or reset is None:
+            return
+        try:
+            self._remaining = int(raw)
+        except ValueError:
+            return
+        self._reset_at = reset
+
+    async def _post_paced(self, path: str, *, params: dict[str, str], json: dict[str, Any]) -> dict[str, Any]:
         attempt = 0
         while True:
+            await self._wait_for_quota()
             try:
                 resp = await self._client.post(path, params=params, json=json, headers=self._headers)
             except httpx.TimeoutException as exc:
                 raise ProviderError(f"Duffel timed out ({type(exc).__name__})") from exc
             except httpx.HTTPError as exc:
                 raise ProviderError(f"Duffel request failed: {type(exc).__name__}") from exc
+            self._note_rate_limit(resp)
 
             if resp.status_code < 400:
                 try:
@@ -164,6 +202,7 @@ class DuffelProvider:
                 if attempt < self.max_retries and wait is not None and wait <= self.max_retry_wait_s:
                     attempt += 1
                     await self._sleep(wait)
+                    self._remaining = None  # waited for the reset already
                     continue
                 raise QuotaExceeded(f"Duffel rate limit exceeded: {message}")
             if resp.status_code in (503, 504) and attempt < self.max_retries:
@@ -172,7 +211,8 @@ class DuffelProvider:
                 continue
             raise ProviderError(f"Duffel HTTP {resp.status_code}: {message}")
 
-    def _seconds_until_reset(self, resp: httpx.Response) -> float | None:
+    @staticmethod
+    def _reset_time(resp: httpx.Response) -> dt.datetime | None:
         raw = resp.headers.get("ratelimit-reset")
         if not raw:
             return None
@@ -180,9 +220,11 @@ class DuffelProvider:
             reset = email.utils.parsedate_to_datetime(raw)
         except (TypeError, ValueError):
             return None
-        if reset.tzinfo is None:
-            reset = reset.replace(tzinfo=dt.UTC)
-        return max(0.0, (reset - self._now()).total_seconds())
+        return reset if reset.tzinfo is not None else reset.replace(tzinfo=dt.UTC)
+
+    def _seconds_until_reset(self, resp: httpx.Response) -> float | None:
+        reset = self._reset_time(resp)
+        return None if reset is None else max(0.0, (reset - self._now()).total_seconds())
 
 
 def _error_message(resp: httpx.Response) -> str:

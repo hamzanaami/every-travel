@@ -127,8 +127,13 @@ class SearchEngine:
         near_dest = await self._near(request.destination, request, excluded | {n.id for n in near_origin})
 
         nodes = {n.id: n for n in (*origin_nodes, *dest_nodes, *near_origin, *near_dest)}
-        pairs = self._plan_pairs(origin_nodes, near_origin, near_dest, dest_nodes)
-        legs = await self._fetch(pairs, request)
+        positioning, main = self._plan_pairs(origin_nodes, near_origin, near_dest, dest_nodes)
+        # Positioning hops (to a hub, inside a hub city, from a hub to the destination) are for
+        # ground transport: flight-only providers are not asked, which keeps paid flight APIs to
+        # the main hops (Duffel's own offers already include connecting flights).
+        legs = await self._fetch(main, request)
+        legs += await self._fetch(positioning, request, ground_only=True)
+        legs = list({leg.id: leg for leg in legs}.values())
 
         origin_ids = {n.id for n in origin_nodes}
         dest_ids = {n.id for n in dest_nodes}
@@ -314,24 +319,33 @@ class SearchEngine:
     @staticmethod
     def _plan_pairs(
         origin_nodes: list[Node], near_origin: list[Node], near_dest: list[Node], dest_nodes: list[Node]
-    ) -> list[tuple[Node, Node]]:
-        pairs: list[tuple[Node, Node]] = []
-        pairs += [(o, h) for o in origin_nodes for h in near_origin]  # positioning
+    ) -> tuple[list[tuple[Node, Node]], list[tuple[Node, Node]]]:
+        """(positioning pairs, main pairs)."""
+        positioning: list[tuple[Node, Node]] = []
+        positioning += [(o, h) for o in origin_nodes for h in near_origin]  # to a hub
         for side in (near_origin, near_dest):  # station <-> airport inside a hub city
-            pairs += [(a, b) for a in side for b in side if a.id != b.id and a.city_group == b.city_group]
-        pairs += [(a, b) for a in (*origin_nodes, *near_origin) for b in (*near_dest, *dest_nodes)]  # main
-        pairs += [(h, d) for h in near_dest for d in dest_nodes]  # egress
-        return list({(a.id, b.id): (a, b) for a, b in pairs}.values())
+            positioning += [(a, b) for a in side for b in side if a.id != b.id and a.city_group == b.city_group]
+        positioning += [(h, d) for h in near_dest for d in dest_nodes]  # egress
+        main = [(a, b) for a in (*origin_nodes, *near_origin) for b in (*near_dest, *dest_nodes)]
+        main_ids = {(a.id, b.id) for a, b in main}
+
+        def unique(pairs: list[tuple[Node, Node]]) -> list[tuple[Node, Node]]:
+            return list({(a.id, b.id): (a, b) for a, b in pairs}.values())
+
+        return unique([pq for pq in positioning if (pq[0].id, pq[1].id) not in main_ids]), unique(main)
 
     def _usable(self, request: SearchRequest, gateways: Sequence[ProviderGateway] | None = None) -> list[ProviderGateway]:
         """Gateways whose provider serves at least one allowed mode: the others are never called,
         so excluding flights spends no flight-API quota."""
         return [g for g in (gateways or self.gateways) if any(request.allows(m) for m in g.provider.modes)]
 
-    async def _fetch(self, pairs: list[tuple[Node, Node]], request: SearchRequest) -> list[Leg]:
-        results = await asyncio.gather(
-            *(g.search_legs(a, b, request.date) for a, b in pairs for g in self._usable(request))
-        )
+    async def _fetch(
+        self, pairs: list[tuple[Node, Node]], request: SearchRequest, *, ground_only: bool = False,
+    ) -> list[Leg]:
+        gateways = self._usable(request)
+        if ground_only:
+            gateways = [g for g in gateways if g.provider.modes - {Mode.FLIGHT}]
+        results = await asyncio.gather(*(g.search_legs(a, b, request.date) for a, b in pairs for g in gateways))
         return list({leg.id: leg for legs in results for leg in legs if request.allows(leg.mode)}.values())
 
     # -- stitching -----------------------------------------------------------------------------
