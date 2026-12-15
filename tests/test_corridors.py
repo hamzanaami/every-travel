@@ -91,6 +91,11 @@ TRAINLINE = [
     tl("1", "Algeciras", 36.1267, -5.4510, country="ES", tz="Europe/Madrid", uic8="71000001"),
     tl("2", "Tanger", 35.7595, -5.8340, country="MA", city=True, tz="Africa/Casablanca"),
     tl("3", "Casablanca", 33.5731, -7.5898, country="MA", city=True, tz="Africa/Casablanca"),
+    # A village with more stations than Casablanca but no service: must never win "cas".
+    tl("50", "Castagnede", 43.03, 1.04, city=True),
+    tl("51", "Castagnede Nord", 43.031, 1.041, parent="50"),
+    tl("52", "Castagnede Sud", 43.029, 1.039, parent="50"),
+    tl("53", "Castagnede Est", 43.030, 1.043, parent="50"),
 ]
 STOPS = [
     {"stop_id": "alg-port", "name": "Algeciras port", "kind": "port", "lat": "36.1305", "lon": "-5.4430",
@@ -288,3 +293,42 @@ def test_corridors_respect_the_ride_limit_and_modes():
     assert _search([EVENING, NEXT_MORNING], max_legs=1).options == ()
     no_bus = _search([EVENING, NEXT_MORNING], modes=frozenset({Mode.TRAIN, Mode.FERRY}))
     assert no_bus.options == ()  # the a -> b leg is a bus
+
+
+# -- city lookup and nearest working days ------------------------------------------------------
+
+def test_lookup_prefers_served_cities(estimated):
+    assert estimated.places.search_groups("cas", limit=1)[0].id == "castagnede"  # most stations
+    assert estimated.resolve_group("cas") == "casablanca"  # but it has no service
+    assert [g.id for g, _ in estimated.search_cities("cas")] == ["casablanca"]
+    assert estimated.resolve_group("tan") == "tanger"
+    with pytest.raises(ValueError, match="trains, buses or an airport"):
+        estimated.resolve_group("castag")
+
+
+def test_nearest_working_days_are_suggested(monkeypatch):
+    import every_travel.search as search_mod
+
+    monkeypatch.setattr(search_mod, "_today", lambda: DAY - dt.timedelta(days=10))
+    before = _leg("ac-1", "a1", "c1", Mode.TRAIN, _t(-1, 8), _t(-1, 12))
+    after = _leg("ac+2", "a1", "c1", Mode.TRAIN, _t(2, 8), _t(2, 12))
+    far = _leg("ac+5", "a1", "c1", Mode.TRAIN, _t(5, 8), _t(5, 12))
+    result = _search([before, after, far])
+    assert result.options == ()
+    assert result.nearby_dates == (DAY - dt.timedelta(days=1), DAY + dt.timedelta(days=2))
+    assert any(w.startswith("Nearest days with a route") for w in result.warnings)
+
+    monkeypatch.setattr(search_mod, "_today", lambda: DAY)  # yesterday is in the past now
+    assert _search([before, after]).nearby_dates == (DAY + dt.timedelta(days=2),)
+    assert _search([far]).nearby_dates == ()  # more than 3 days away
+
+
+def test_suggesting_days_never_spends_a_paid_provider(monkeypatch):
+    import every_travel.search as search_mod
+    from every_travel.providers.gateway import ProviderGateway
+
+    monkeypatch.setattr(search_mod, "_today", lambda: DAY)
+    after = _leg("ac+1", "a1", "c1", Mode.TRAIN, _t(1, 8), _t(1, 12))
+    paid = ProviderGateway(CorridorFake([after]), max_calls=30)
+    result = asyncio.run(SearchEngine([paid]).search(SearchRequest(origin="a", destination="c", date=DAY)))
+    assert result.nearby_dates == ()

@@ -49,6 +49,11 @@ from every_travel.providers.gateway import ProviderGateway
 # Waits longer than this are flagged, not refused: a hard cap would break the DFS pruning, which
 # assumes waiting is free (Gemini input #11). `max_days` bounds the search instead.
 LONG_WAIT_MINUTES = 24 * 60
+NEARBY_DAYS = 3  # with no route, try up to this many days before and after
+
+
+def _today() -> dt.date:  # patched in tests
+    return dt.date.today()
 
 
 def required_buffer(a: Leg, b: Leg, buffers: TransferBuffers) -> tuple[ConnectionKind, int]:
@@ -110,7 +115,7 @@ class SearchEngine:
             raise ValueError("at least one provider is required")
         self.gateways = [p if isinstance(p, ProviderGateway) else ProviderGateway(p) for p in providers]
 
-    async def search(self, request: SearchRequest) -> SearchResult:
+    async def search(self, request: SearchRequest, *, suggest_dates: bool = True) -> SearchResult:
         origin_nodes = await self._group(request.origin)
         dest_nodes = await self._group(request.destination)
         if not origin_nodes:
@@ -161,11 +166,18 @@ class SearchEngine:
             warnings.append(
                 f"Route enumeration stopped at {request.max_routes} candidates; some options may be missing."
             )
+        nearby: tuple[dt.date, ...] = ()
         if not options:
             warnings.append("No route found with the current limits and connection buffers.")
+            if suggest_dates:
+                nearby = await self._nearby_dates(request)
+                if nearby:
+                    days = " or ".join(f"{d:%a %d %b %Y}" for d in nearby)
+                    warnings.append(f"Nearest days with a route: {days}.")
         return SearchResult(
             request=request,
             options=options,
+            nearby_dates=nearby,
             warnings=tuple(warnings),
             providers=provider_stats,
             stats=SearchStats(
@@ -176,6 +188,31 @@ class SearchEngine:
                 corridors=tuple(" > ".join(c) for c in corridors),
             ),
         )
+
+    async def _nearby_dates(self, request: SearchRequest) -> tuple[dt.date, ...]:
+        """The closest day before and after `request.date` that has a route (up to NEARBY_DAYS away).
+
+        Only free, local providers are asked (no call cap, no shared budget): suggesting dates must
+        never spend a paid API's quota. Past days are never suggested.
+        """
+        free = [g for g in self.gateways if g.max_calls is None and g.budget is None]
+        if not free:
+            return ()
+        probe = SearchEngine(free)
+        today = _today()
+
+        async def first_working(step: int) -> dt.date | None:
+            for k in range(1, NEARBY_DAYS + 1):
+                day = request.date + dt.timedelta(days=step * k)
+                if day < today:
+                    return None
+                result = await probe.search(request.model_copy(update={"date": day}), suggest_dates=False)
+                if result.options:
+                    return day
+            return None
+
+        found = await asyncio.gather(first_working(-1), first_working(1))
+        return tuple(d for d in found if d is not None)
 
     @staticmethod
     def _front(routes: list[Route]) -> list[Route]:

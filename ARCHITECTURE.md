@@ -139,6 +139,26 @@ leg limit must read "1 = direct".
   pick chains through the Strait, which then find no legs: a correct but wasted search. Building
   the graph per mode set fixes it if it matters.
 
+## City lookup and nearest working days
+
+Found by the developer on 2026-12-15: "par cas" on 23/12/2026 gave nothing.
+
+- **Lookup bug:** typed names resolved to the prefix match with the most stations, so "cas" became
+  Castagnède-du-Salat, a village with 3 stations and no service.
+  - `RealData.search_cities` now ranks: exact code, then exact name, then cities with an airport,
+    then the most served stations. Cities without trains, buses or an airport are left out.
+  - The CLI, the API and the page's suggestions all use it.
+- **Real gap:** the only coach into Algeciras in the data runs 3 days a week, and not over
+  Christmas, so a ground route leaving Paris on 23/12 doesn't exist.
+- **Nearest working days:** when nothing is found, the engine re-runs the search for up to 3 days
+  before and after, stopping at the first day with a route in each direction.
+  - Never in the past.
+  - Only free, local providers are asked (no call cap, no shared budget), so it never spends
+    Duffel quota. The days found are for ground routes.
+  - `SearchResult.nearby_dates`; the page shows them as buttons that run that day's search.
+  - Cost: each probe is a full search (~2 s for Paris -> Casablanca). The two directions run
+    concurrently; the 23/12 case takes ~9 s in total.
+
 ## Provider layer
 
 - `Provider` is a `typing.Protocol` (async), so adapters need no base class:

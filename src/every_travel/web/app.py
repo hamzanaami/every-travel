@@ -205,6 +205,7 @@ class OptionView(_Out):
 class SearchResponse(_Out):
     request: SearchRequest
     options: list[OptionView]
+    nearby_dates: list[dt.date]
     warnings: list[str]
     notes: list[str]
     providers: list[ProviderStats]
@@ -238,6 +239,7 @@ def to_response(result: SearchResult, nodes: dict[str, Node], notes: list[str]) 
     return SearchResponse(
         request=result.request,
         options=options,
+        nearby_dates=list(result.nearby_dates),
         warnings=list(result.warnings),
         notes=notes,
         providers=list(result.providers),
@@ -295,16 +297,8 @@ class RealDirectory:
         q = (q or "").strip()
         if len(q) < 2:
             return []
-        groups = self.real.places.search_groups(q, limit=12)
-        exact = self.real.places.group(q)
-        if exact is not None and all(g.id != exact.id for g in groups):
-            groups.insert(0, exact)
-        out = []
-        for g in groups:
-            nodes = self.real.gtfs._group_nodes(g.id)
-            if nodes:
-                out.append(Place(code=g.id, name=f"{g.name} ({g.country})", nodes=nodes))
-        return out[:10]
+        return [Place(code=g.id, name=f"{g.name} ({g.country})", nodes=nodes)
+                for g, nodes in self.real.search_cities(q, limit=10)]
 
     def resolve(self, text: str) -> str:
         return self.real.resolve_group(text)
