@@ -1,0 +1,30 @@
+# Curated airport -> city links (IATA code -> Trainline city slug).
+# Use it for airports the automatic rule would miss or misplace: the airport is far from the city
+# (BVA, CRL), or a suburb with its own station list is nearer than the main city.
+# Edit by hand; rebuild with `every-travel-data build-places`.
+iata,city_slug
+CDG,paris
+ORY,paris
+BVA,paris
+BRU,bruxelles
+CRL,bruxelles
+LIL,lille
+BOD,bordeaux
+LYS,lyon
+MRS,marseille
+NCE,nice
+TLS,toulouse
+NTE,nantes
+SXB,strasbourg
+MAD,madrid
+BCN,barcelona
+AGP,malaga
+SVQ,sevilla
+VLC,valencia
+BIO,bilbao
+ALC,alicante
+CMN,casablanca
+TNG,tanger
+RAK,marrakech
+RBA,rabat
+FEZ,fes

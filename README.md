@@ -27,6 +27,17 @@ Pick a city pair and a date and you get the labelled options, each with a step-b
 `http://127.0.0.1:8000/?from=PAR&to=CAS&date=2027-01-15` opens straight on a search. The JSON API
 behind it: `GET /api/places`, `POST /api/search`, `GET /api/health` (docs at `/docs`).
 
+## Real open data (work in progress)
+
+```bash
+uv run every-travel-data fetch              # downloads Trainline, OurAirports, SNCF and FlixBus data (~70 MB) into data/raw/
+uv run every-travel-data build-places       # builds data/places.sqlite (cities, stations, airports)
+uv run every-travel-data places paris --nodes
+```
+
+`data/` is git-ignored. Set `EVERY_TRAVEL_DATA_DIR` to keep it elsewhere. Sources, licences and
+attribution are listed in `src/every_travel/data/sources.py`. The search doesn't use this data yet.
+
 ## Real flights from Duffel (optional)
 
 1. Create a **test** access token in the Duffel dashboard (it starts with `duffel_test_`; free, fake
@@ -46,6 +57,7 @@ Without the token, `--duffel` falls back to mock flights. Live tokens are refuse
 
 - `src/every_travel/`: domain models, provider interface, mock provider, search engine, CLI.
 - `src/every_travel/web/`: FastAPI app and the static single-page UI (no build step).
+- `src/every_travel/data/`: open-data download (`every-travel-data`), places database builder and catalog; curated airport-to-city links.
 - `tests/`: unit tests (no network).
 - `tools/gemini-mcp/`: local MCP server that gives Claude Code a Gemini second opinion. See its README.
 - `ARCHITECTURE.md`: decisions, data-source reality, Gemini's input.
