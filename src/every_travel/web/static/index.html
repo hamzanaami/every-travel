@@ -20,12 +20,14 @@
       <div class="fields">
         <label class="field">
           <span>From</span>
-          <select id="origin" name="origin" required></select>
+          <input id="origin" name="origin" list="origin-list" required autocomplete="off" spellcheck="false" placeholder="City">
+          <datalist id="origin-list"></datalist>
         </label>
         <button type="button" id="swap" class="swap" aria-label="Swap origin and destination" title="Swap">&#8646;</button>
         <label class="field">
           <span>To</span>
-          <select id="destination" name="destination" required></select>
+          <input id="destination" name="destination" list="destination-list" required autocomplete="off" spellcheck="false" placeholder="City">
+          <datalist id="destination-list"></datalist>
         </label>
         <label class="field">
           <span>Date</span>

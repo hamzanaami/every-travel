@@ -1,7 +1,9 @@
-"""Command line: ``every-travel PAR CAS 2027-01-15 [--duffel]``.
+"""Command line: ``every-travel PAR CAS 2027-01-15 [--duffel]`` or ``every-travel paris bordeaux 2027-01-15 --real``.
 
-Without ``--duffel`` (or without DUFFEL_ACCESS_TOKEN) everything comes from the mock provider.
-With it, the mock supplies nodes and ground legs and Duffel supplies the flights.
+Without ``--real``, nodes and ground legs come from the mock provider (demo data). With ``--real``,
+they come from the local places and timetables databases (``every-travel-data``). ``--duffel``
+adds flights from Duffel (DUFFEL_ACCESS_TOKEN); without it, mock mode uses mock flights and real
+mode has no flights.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from every_travel.providers.base import Provider
 from every_travel.providers.duffel import TOKEN_ENV, DuffelProvider, is_test_token, token_from_env
 from every_travel.providers.gateway import ProviderGateway
 from every_travel.providers.mock import MockProvider
+from every_travel.realdata import RealData, open_real_data
 from every_travel.search import SearchEngine
 
 # Duffel offers expire after 15-30 minutes; keep cached searches well inside that window.
@@ -30,8 +33,25 @@ class ConfigError(Exception):
     pass
 
 
-def build_providers(use_duffel: bool, allow_live: bool) -> tuple[list[Provider | ProviderGateway], list[str]]:
+def build_providers(
+    use_duffel: bool, allow_live: bool, *, real: RealData | None = None
+) -> tuple[list[Provider | ProviderGateway], list[str]]:
     """Providers for a run, plus notes for the user. Falls back to mock-only without a token."""
+    if real is not None:
+        ground: list[Provider | ProviderGateway] = [real.gtfs, real.transfer]
+        notes = real.notes()
+        token = token_from_env() if use_duffel else None
+        if token is None:
+            return ground, [*notes, "No flights: pass --duffel with DUFFEL_ACCESS_TOKEN set to add them."]
+        if not is_test_token(token) and not allow_live:
+            raise ConfigError(
+                f"{TOKEN_ENV} is a live token. Live searches can incur Duffel fees; pass --allow-live to use it."
+            )
+        duffel = ProviderGateway(
+            DuffelProvider(token), max_calls=DUFFEL_MAX_CALLS, cache_ttl_seconds=DUFFEL_CACHE_TTL_SECONDS
+        )
+        mode = "test mode (fake Duffel Airways data)" if is_test_token(token) else "LIVE mode"
+        return [*ground, duffel], [*notes, f"Flights from Duffel, {mode}."]
     if not use_duffel:
         return [MockProvider()], []
     token = token_from_env()
@@ -48,16 +68,15 @@ def build_providers(use_duffel: bool, allow_live: bool) -> tuple[list[Provider |
     return [MockProvider(include_flights=False), duffel], [f"Flights from Duffel, {mode}."]
 
 
-def format_result(result: SearchResult) -> str:
+def format_result(result: SearchResult, name=lambda node_id: node_id) -> str:
     lines = [f"{result.request.origin} -> {result.request.destination} on {result.request.date}"]
     for opt in result.options:
         labels = ", ".join(sorted(label.value for label in opt.labels))
         lines.append(f"\n* {opt.summary}" + (f"  [{labels}]" if labels else ""))
         for leg in opt.route.legs:
             lines.append(
-                f"    {leg.depart:%H:%M} {leg.origin:<9} -> {leg.arrive:%H:%M} {leg.destination:<9} "
-                f"{leg.mode.value:<15} {leg.carrier:<16} {leg.price} {leg.currency}"
-                + (" (estimate)" if leg.fare_is_estimate else "")
+                f"    {leg.depart:%H:%M} {name(leg.origin):<9} -> {leg.arrive:%H:%M} {name(leg.destination):<9} "
+                f"{leg.mode.value:<15} {leg.carrier:<16} {'~' if leg.fare_is_estimate else ''}{leg.price} {leg.currency}"
             )
         for warning in opt.warnings:
             lines.append(f"    ! {warning}")
@@ -66,7 +85,7 @@ def format_result(result: SearchResult) -> str:
     s = result.stats
     lines.append(
         f"\n{s.routes_considered} routes considered, {s.connections_rejected} connections rejected by "
-        f"buffers, {s.routes_on_front} on the Pareto front. Candidates: {', '.join(s.candidate_nodes)}"
+        f"buffers, {s.routes_on_front} on the Pareto front. Candidates: {', '.join(map(name, s.candidate_nodes))}"
     )
     for p in result.providers:
         lines.append(f"provider {p.provider}: {p.queries} queries, {p.cache_hits} cache hits, {p.legs} legs")
@@ -92,24 +111,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-positioning-minutes", type=int, default=180)
     parser.add_argument("--duffel", action="store_true", help=f"use Duffel for flights ({TOKEN_ENV})")
     parser.add_argument("--allow-live", action="store_true", help="allow a live (billable) Duffel token")
+    parser.add_argument("--real", action="store_true", help="real places and timetables (every-travel-data)")
     args = parser.parse_args(argv)
     load_dotenv()  # .env in the working directory; never overrides variables already set
+    for stream in (sys.stdout, sys.stderr):  # station names must not crash a cp1252 console
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
-    request = SearchRequest(
-        origin=args.origin.upper(),
-        destination=args.destination.upper(),
-        date=args.date,
-        max_positioning_minutes=args.max_positioning_minutes,
-    )
+    real = None
     try:
-        providers, notes = build_providers(args.duffel, args.allow_live)
+        if args.real:
+            real = open_real_data()
+            origin, destination = real.resolve_group(args.origin), real.resolve_group(args.destination)
+        else:
+            origin, destination = args.origin.upper(), args.destination.upper()
+        request = SearchRequest(
+            origin=origin, destination=destination, date=args.date,
+            max_positioning_minutes=args.max_positioning_minutes,
+        )
+        providers, notes = build_providers(args.duffel, args.allow_live, real=real)
         result = asyncio.run(_run(request, providers))
-    except (ValueError, ConfigError) as exc:
+        for note in notes:
+            print(f"note: {note}")
+        print(format_result(result, real.node_name if real else (lambda node_id: node_id)))
+    except (ValueError, ConfigError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    for note in notes:
-        print(f"note: {note}")
-    print(format_result(result))
+    finally:
+        if real is not None:
+            real.close()
     return 0
 
 
