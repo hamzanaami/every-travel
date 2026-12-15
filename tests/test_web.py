@@ -140,3 +140,11 @@ def test_search_timeout_returns_504_and_cancels_provider_calls(monkeypatch):
     assert res.status_code == 504
     assert running and len(cancelled) == len(running)
     assert slot.cache.inflight == {}
+
+
+def test_api_docs_are_not_blocked_by_csp(client):
+    # Swagger UI loads from a CDN with an inline script: the strict CSP made /docs a blank page.
+    for path in ("/docs", "/redoc"):
+        res = client.get(path)
+        assert res.status_code == 200 and "content-security-policy" not in res.headers
+    assert "script-src 'self'" in client.get("/api/health").headers["content-security-policy"]
