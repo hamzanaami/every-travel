@@ -416,3 +416,49 @@ Verdict: **merge with changes**. Each finding was checked against the code and t
   - keep the search's candidate nodes to those with service in the loaded feeds, because Paris
     has 19 nodes and the pair count grows with their square;
   - show the ODbL attribution in the UI before serving place data publicly.
+
+### 9. M2 design review, before implementation (Gemini web conversation, relayed by the developer, 2026-12-15)
+
+Verdict: **go with changes**. Checked and decided:
+- **Rejected, after checking the data: "[High] FlixBus times are probably local despite
+  `agency_timezone=UTC`."** Grouping all 302k FlixBus departures by their stop's UTC offset shows:
+  - read as written, the quietest hours move with the offset (UTC+0: 1-3 h, UTC+1: 0-2 h,
+    UTC+2: 22-0 h);
+  - read as UTC and converted, they line up at 1-3 h local everywhere.
+
+  So the times are UTC, as the GTFS spec says (stop_times are in `agency_timezone`;
+  `stop_timezone` doesn't change that).
+  A Lisbon -> Madrid trip reads 20:50 -> 29:10, i.e. 8 h 20 when taken as UTC.
+- **Adopted: pair fan-out.**
+  - `GtfsProvider.supports()` is true only for nodes it actually serves (an in-memory set), so
+    airports never reach SQLite.
+  - `nodes_near` uses node-level reach: the fastest direct trip from any node of the origin group.
+  - At most 2 ground nodes per reachable group, plus that group's airports at the group's best
+    reach + 30 min.
+- **Adopted: materialised `active_services(feed, service_id, date)`** at build time instead of
+  evaluating calendars in SQL (~1.1M rows: SNCF 394k from `calendar_dates`, FlixBus ~690k from
+  `calendar` minus removals).
+- **Adopted: covering index** `stop_times(node_id, feed, trip_id, seq, dep_s, arr_s)`.
+- **Adapted: the "D-1 / D" filter.** Gemini's rule (`dep_s < 86400` for D, `>= 86400` for D-1)
+  only holds when the agency timezone is the stop's timezone. It is wrong for FlixBus, whose
+  times are UTC. Instead, the local day [D 00:00, D+1 00:00) at the departure stop is converted
+  into a `dep_s` range for each of the service dates D-1 and D. That is exact for any agency
+  timezone and still uses the index.
+- **Adopted, with limits: FlixBus stops.**
+  - Within 1 km of a node: that node.
+  - 1-3 km: a synthetic `fb:<stop_id>` bus-station node in the nearest node's group.
+  - 3-10 km: a synthetic node in its own group.
+  - Beyond 10 km of every in-scope node: dropped (outside FR/BE/ES/MA).
+  - Coordinates only, never names.
+- **Adapted: transfer bloat.** Gemini proposed hourly shuttles. The root cause is the DFS trying
+  every identical later departure. So the engine skips a next leg when an earlier feasible
+  single-ticket leg to the same node costs no more and arrives no later (a later identical
+  shuttle can never be better on price, duration or transfers), unless that earlier leg is
+  tight. Shuttles run every 15 min, 05:00-23:30.
+  Constants per Gemini: 20 min + distance at 25 km/h, 3 EUR + 0.60 EUR/km, all estimates.
+- **Adopted: tickets stay conservative.** Every GTFS leg is its own ticket (OUIGO/INOUI and
+  SNCF/FlixBus connections really are unprotected). The 20 min ground buffer stays; a shorter
+  same-station buffer is deferred until there is evidence.
+- **Adopted: fares.** The per-km placeholders are in range (Gemini guessing). Always
+  `fare_is_estimate`, shown with "≈".
+- **Scope:** the multi-hub engine stays in M3. M2 targets real trains to a hub plus a flight.
