@@ -233,8 +233,18 @@ the fake airline Duffel Airways (ZZ).
   docs don't state; the first live test-mode call should confirm it.**
 - **Errors:**
   - 401/403 raise `DuffelConfigError` (fix the token, don't retry).
-  - 429 waits until `ratelimit-reset` if that is at most 10 s away (up to 2 retries), otherwise
+  - 429 waits until `ratelimit-reset` if that is at most 20 s away (up to 3 retries), otherwise
     raises `QuotaExceeded`.
+- **Pacing (2026-12-15, after a 429 on TNG -> CMN in test mode):** the rate limit is per token,
+  so the provider itself paces requests for every search that shares it:
+  - at most 2 offer requests in flight (the gateway allowed 8);
+  - it remembers `ratelimit-remaining` / `ratelimit-reset` from every answer. When none are
+    left, the next request waits for the reset (up to 20 s) instead of earning a 429; a later reset
+    is reported as `QuotaExceeded` without sending anything.
+  - The engine asks flight-only providers about main hops only (origin side -> destination side),
+    never about positioning hops (Paris airports -> Lille, Rabat/Tanger -> Casablanca): ground
+    transport covers those, and Duffel's own offers already include connections. Paris ->
+    Casablanca on real data went from 17 to 12 Duffel requests per search.
   - 503/504 retry with backoff. Other statuses (including 502, which Duffel says not to retry)
     raise `ProviderError`. httpx timeouts are set above Duffel's own supplier timeout.
 - **Cost control (look-to-book):** live Duffel charges for excess searches. So the CLI caps Duffel
