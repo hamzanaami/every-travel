@@ -108,11 +108,22 @@ function initForm() {
     $("destination").value = o;
   });
   $("search").addEventListener("submit", (e) => { e.preventDefault(); runSearch(); });
+
+  // Once a search has run, changing an option runs it again (the slider waits until released).
+  let timer = null;
+  for (const id of ["positioning", "max-legs", "vot", "penalty"]) {
+    $(id).addEventListener("change", () => {
+      if (!searched) return;
+      clearTimeout(timer);
+      timer = setTimeout(runSearch, 300);
+    });
+  }
 }
 
 // -- search ------------------------------------------------------------------------------------
 
 let inflight = null;
+let searched = false;
 
 async function runSearch() {
   const body = {
@@ -128,6 +139,7 @@ async function runSearch() {
   if (body.origin.length < 2 || body.destination.length < 2) return setStatus("Type a city for From and To.", true);
   if (body.origin.toLowerCase() === body.destination.toLowerCase()) return setStatus("Origin and destination must differ.", true);
 
+  searched = true;
   const url = new URL(location.href);
   url.search = new URLSearchParams({ from: body.origin, to: body.destination, date: body.date }).toString();
   history.replaceState(null, "", url);
