@@ -37,6 +37,7 @@ uv run every-travel-data build-timetables   # builds data/timetables.sqlite from
 
 uv run every-travel paris bordeaux 2027-01-15 --real          # real trains and buses
 uv run every-travel paris casablanca 2027-01-15 --real        # multi-day ground route (estimated ferry + Morocco)
+uv run every-travel paris bruxelles 2027-01-15 --real --modes train --max-legs 1   # only direct trains
 uv run every-travel-web --real                                # web app on real data (type a city)
 uv run every-travel-web --real --duffel                       # + flights from Duffel test mode
 ```

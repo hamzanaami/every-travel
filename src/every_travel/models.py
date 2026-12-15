@@ -34,6 +34,10 @@ class Mode(StrEnum):
     GROUND_TRANSFER = "ground_transfer"  # shuttle, metro, taxi between stations/airports
 
 
+# Modes a traveller can choose; GROUND_TRANSFER only links two of them inside a city.
+RIDE_MODES = frozenset({Mode.TRAIN, Mode.BUS, Mode.FLIGHT, Mode.FERRY})
+
+
 class NodeKind(StrEnum):
     CITY = "city"
     STATION = "station"
@@ -222,7 +226,14 @@ class SearchRequest(_Frozen):
         default=180, ge=0, description="Only consider alternative hubs reachable within this time."
     )
     max_candidates_per_side: int = Field(default=8, ge=0)
-    max_legs: int = Field(default=4, ge=1, le=6)
+    max_legs: int = Field(
+        default=6, ge=1, le=8,
+        description="Most rides per trip: 1 = direct. Transfers inside a city (shuttle, taxi) don't count.",
+    )
+    modes: frozenset[Mode] = Field(
+        default=RIDE_MODES,
+        description="Allowed kinds of transport. Transfers inside a city are always allowed.",
+    )
     max_days: int = Field(
         default=4, ge=1, le=7,
         description="Long ground trips (corridor search) may arrive up to this many days after `date`.",
@@ -237,6 +248,15 @@ class SearchRequest(_Frozen):
     self_transfer_penalty: Decimal = Field(
         default=Decimal(0), ge=0, description="Added per self-transfer when picking 'balanced'."
     )
+
+    @model_validator(mode="after")
+    def _some_ride_mode(self) -> SearchRequest:
+        if not self.modes & RIDE_MODES:
+            raise ValueError("choose at least one kind of transport (train, bus, flight or ferry)")
+        return self
+
+    def allows(self, mode: Mode) -> bool:
+        return mode is Mode.GROUND_TRANSFER or mode in self.modes
 
 
 class Label(StrEnum):

@@ -76,6 +76,10 @@ def test_shared_cache_across_requests_and_fresh_stats(client):
         ({**QUERY, "destination": "PAR"}, 422),  # same as origin
         ({**QUERY, "max_positioning_minutes": 10_000}, 422),
         ({**QUERY, "max_routes": 10**9}, 422),  # server-side limits are not settable
+        ({**QUERY, "modes": []}, 422),  # at least one way to travel
+        ({**QUERY, "modes": ["ground_transfer"]}, 422),  # transfers are not a choice
+        ({**QUERY, "modes": ["boat"]}, 422),
+        ({**QUERY, "max_legs": 9}, 422),
         ({**QUERY, "origin": "PA R"}, 422),
     ],
 )
@@ -148,3 +152,10 @@ def test_api_docs_are_not_blocked_by_csp(client):
         res = client.get(path)
         assert res.status_code == 200 and "content-security-policy" not in res.headers
     assert "script-src 'self'" in client.get("/api/health").headers["content-security-policy"]
+
+
+def test_modes_and_ride_limit_reach_the_engine(client):
+    direct = client.post("/api/search", json={**QUERY, "max_legs": 1}).json()
+    assert direct["options"] and all(len(o["legs"]) == 1 for o in direct["options"])
+    no_flights = client.post("/api/search", json={**QUERY, "modes": ["train", "bus"]}).json()
+    assert all(leg["mode"] != "flight" for o in no_flights["options"] for leg in o["legs"])

@@ -281,3 +281,10 @@ def test_estimated_patterns_refuse_night_departures():
     with pytest.raises(ValueError, match="before 04:00"):
         load_patterns([row])
     assert len(load_patterns()) == 6  # the shipped curated table loads
+
+
+def test_corridors_respect_the_ride_limit_and_modes():
+    assert _search([EVENING, NEXT_MORNING], max_legs=1).stats.corridors == ()  # a > b > c needs 2 rides
+    assert _search([EVENING, NEXT_MORNING], max_legs=1).options == ()
+    no_bus = _search([EVENING, NEXT_MORNING], modes=frozenset({Mode.TRAIN, Mode.FERRY}))
+    assert no_bus.options == ()  # the a -> b leg is a bus

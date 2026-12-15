@@ -77,7 +77,7 @@ destination's zone. This matters for real data too: the installed tzdata current
 
    `Provider.supports()` is a free local check, so a flight API is never charged for a
    station-to-station pair. Flights are queried per candidate pair, the way flight APIs work.
-3. **Stitching.** A depth-first search chains legs up to `max_legs`. Consecutive legs must meet at
+3. **Stitching.** A depth-first search chains legs up to `max_legs` **rides** (see below). Consecutive legs must meet at
    the same node, depart after the previous leg arrives, share a currency, and respect buffers.
    Revisiting a node or returning to the origin group is not allowed. **Ticket integrity:** a
    multi-leg ticket is ridden in full and in order, and no route boards one mid-way, because an
@@ -113,6 +113,31 @@ The search drops dominated options. CDG 13:00 (190) and ORY 07:00 (260) lose to 
 Eurostar -> Brussels -> Charleroi route (111, 8h50) loses to the Lille bus. The search rejects
 Eurostar -> Brussels-Midi -> BRU airport: it leaves only 60 min before a flight on a separate
 ticket, below the 120 min minimum.
+
+## Ways to travel and the ride limit
+
+Requested by the developer (2026-12-15): the traveller can rule out kinds of transport, and the
+leg limit must read "1 = direct".
+
+- **`SearchRequest.modes`:** the allowed kinds of transport (train, bus, flight, ferry; all by
+  default). Shuttles and taxis inside a city (`ground_transfer`) are always allowed: they only
+  link two rides.
+  - A provider whose modes are all excluded is never called, so excluding flights spends no
+    Duffel quota.
+  - Excluded legs are dropped before stitching.
+  - The corridor search needs a provider that serves an allowed ground mode.
+- **`max_legs` counts rides, not legs** (default 6, max 8; 1 = direct).
+  - A transfer inside a city doesn't count. Train + shuttle + flight is 2 rides, where it used to
+    count as 3 legs.
+  - Two transfers in a row are refused, so a route has at most 2 x rides + 1 legs.
+  - A connecting flight on one ticket is 2 rides, so "1" means non-stop.
+  - Corridors obey the limit too: a chain of n cities needs n - 1 rides and is skipped otherwise.
+    The ground route to Casablanca has 5 rides.
+- **Interfaces:** web page ("Travel by" checkboxes, "Most rides per trip (1 = direct)"), API
+  fields `modes` and `max_legs`, CLI `--modes train,bus` and `--max-legs 1`.
+- **Known gap:** the corridor city graph ignores excluded modes. With ferries off, it may still
+  pick chains through the Strait, which then find no legs: a correct but wasted search. Building
+  the graph per mode set fixes it if it matters.
 
 ## Provider layer
 
@@ -599,7 +624,7 @@ Verdict: **go with changes**. Decisions:
 - **Adopted: stitch per corridor.** One DFS over the union of all corridors' legs could spend the
   5,000-route cap on departure-time variants of the first corridor. Each corridor is stitched on
   its own (same DFS, same pruning), and the fronts are merged and Pareto-filtered again.
-  `max_legs` for corridors: 7.
+  `max_legs` for corridors: 7 (later replaced by the user's ride limit, see "Ways to travel").
 - **Adopted: dates per hop from the actual arrivals.** Hop i is queried on the local dates of the
   arrivals of hop i-1's legs, plus the following day (a missed evening ferry means tomorrow's).
   Capped by `max_days` (default 4) and a 30 h maximum wait at any connection.

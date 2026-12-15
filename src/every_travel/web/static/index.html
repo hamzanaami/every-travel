@@ -44,8 +44,8 @@
             <input id="positioning" type="range" min="0" max="360" step="15" value="180">
           </label>
           <label class="field">
-            <span>Most legs per trip</span>
-            <input id="max-legs" type="number" min="1" max="6" value="4">
+            <span>Most rides per trip (1 = direct)</span>
+            <input id="max-legs" type="number" min="1" max="8" value="6">
           </label>
           <label class="field">
             <span>My time is worth (per hour)</span>
@@ -56,7 +56,15 @@
             <input id="penalty" type="number" min="0" max="1000" step="1" value="0">
           </label>
         </div>
-        <p class="hint">Changing an option re-runs the search. The last two only choose which option is marked <em>Balanced</em>; they never hide an option.</p>
+        <fieldset class="modes-pick">
+          <legend>Travel by</legend>
+          <label><input type="checkbox" name="mode" value="train" checked> Train</label>
+          <label><input type="checkbox" name="mode" value="bus" checked> Bus</label>
+          <label><input type="checkbox" name="mode" value="flight" checked> Flight</label>
+          <label><input type="checkbox" name="mode" value="ferry" checked> Ferry</label>
+        </fieldset>
+        <p class="hint">Changing an option re-runs the search. Shuttles and taxis between two stations, ports or airports of the same city are always allowed and don't count as rides.</p>
+        <p class="hint">"My time is worth" and the penalty only choose which option is marked <em>Balanced</em>; they never hide an option.</p>
       </details>
     </form>
 
