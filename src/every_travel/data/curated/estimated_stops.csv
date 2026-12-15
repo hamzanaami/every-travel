@@ -1,0 +1,14 @@
+# ESTIMATED data, not an official source: placeholder stops for the Strait ferries and Moroccan
+# trains until real timetables are sourced (see ARCHITECTURE.md, "Estimated timetables").
+# `node` reuses an existing places node; otherwise a new node is created in `group` at lat/lon.
+# Coordinates: Tanger ports from Trainline stations.csv (hidden rows 24439, 24440); Algeciras and
+# Tarifa ports approximate (town centre ports).
+stop_id,name,kind,lat,lon,node,group,timezone
+algeciras-port,Algeciras port,port,36.1305,-5.4430,,algeciras,Europe/Madrid
+tarifa-port,Tarifa port,port,36.0075,-5.6035,,tarifa,Europe/Madrid
+tanger-med-port,Tanger Med port,port,35.87774,-5.521791,,tanger,Africa/Casablanca
+tanger-ville-port,Tanger Ville port,port,35.791287,-5.800201,,tanger,Africa/Casablanca
+tanger,Tanger,,,,tl:38709,,
+kenitra,Kenitra,,,,tl:38704,,
+rabat,Rabat,,,,tl:38707,,
+casablanca,Casablanca,,,,tl:38702,,

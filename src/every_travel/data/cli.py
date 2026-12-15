@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import sys
 from pathlib import Path
 
@@ -69,10 +70,17 @@ def cmd_build_timetables(args: argparse.Namespace) -> int:
         return 1
     catalog = PlacesCatalog(places_path())
     try:
-        reports = build_timetables(catalog, feeds, timetables_path())
+        today = dt.date.today()
+        reports = build_timetables(catalog, feeds, timetables_path(),
+                                   estimated_window=(today - dt.timedelta(days=7), today + dt.timedelta(days=400)))
     finally:
         catalog.close()
     for r in reports:
+        if r.feed == "estimated":
+            print(f"estimated: {r.trips} trips (Strait ferries and Moroccan trains: estimated timetables)")
+            if r.dropped_examples:
+                print(f"  skipped (places not in the database): {', '.join(r.dropped_examples)}")
+            continue
         print(f"{r.feed}: {r.trips} trips, {r.stop_times} stop times; stops: {r.stops_matched} by code, "
               f"{r.stops_by_distance} by distance, {r.stops_synthetic} synthetic, {r.stops_dropped} dropped")
         if r.dropped_examples:

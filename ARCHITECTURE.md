@@ -290,6 +290,57 @@ Measured on the real feeds for 2027-01-15, in-process; none of these searches hi
 | lille -> nice | 1.9 s | 133 | 158 | train + bus via Marseille, 8h18 |
 | bordeaux -> madrid | 0.3 s | 25 | 3 | FlixBus 8h15 |
 
+## Corridor search and estimated timetables (M3)
+
+Long ground trips need a chain of cities and several days: Paris -> Bordeaux -> Algeciras -> ferry
+-> Tanger -> Casablanca takes ~2.5 days. Design review: Gemini input #10.
+
+- **When it runs:** only if the one-hub front has **no ground-only route** (flights may exist).
+  Short trips (Paris -> Bordeaux/Lyon/Brussels) never trigger it and give the same results as M2.
+- **City graph:** vertex = city group, edge = fastest direct trip between any of their nodes, from
+  the reach table. The table now keeps trips up to 24 h (62.7k pairs) so overnight coaches count;
+  hub expansion still filters by `max_positioning_minutes`. Built once per process (0.6 s). Ground
+  and ferry only: no flight edges.
+- **Chains (`corridors.py`):** Yen's K-shortest simple paths (K = 5, at most 5 hops). The cost is
+  minutes plus 60 min per city change. Pruning, all exact or bounded:
+  - a geographic ellipse (1.5 x the straight-line distance + 150 km);
+  - only cities whose best time from the origin + best time to the destination fits within
+    1.75 x the best chain; that same time-to-destination is the A* bound;
+  - at most 2 chains sharing their last three cities, and at most 25 Yen iterations.
+  Paris -> Casablanca: 0.5 s; it was 5.3 s before the time-based pruning.
+- **Legs per chain:** hop by hop. The first hop runs on the request date; each next hop runs on the
+  local dates its predecessor arrives plus the next day, up to `max_days` (default 4). Inside each
+  intermediate city, transfers link arrival nodes to the next hop's departure nodes.
+- **Stitching per chain** (Gemini's concern: one shared DFS could spend `max_routes` on one chain).
+  Up to 7 legs. The fronts are merged, then Pareto-filtered again.
+- **Waits are bounded by dates, not by a cap.** A hop is fetched only on the previous hop's arrival
+  day and the next day (and within `max_days`), so a wait never spans two nights. Waits of 24 h or
+  more get a "Long wait" warning. A hard 30 h cap was tried and removed: it broke the DFS pruning
+  (Gemini input #11).
+- **Ferries:** new `Mode.FERRY` and `NodeKind.PORT`. Separate tickets need 60 min before boarding a
+  ferry (check-in, passports).
+- **Transfers:** 25 km/h for the first 10 km, 70 km/h beyond, so Tanger Med -> Tanger (~30 km)
+  is ~1 h.
+- **Estimated timetables** (`data/estimated.py`, `curated/estimated_*.csv`). The Strait ferries
+  and Moroccan trains have no usable open data: Baleària's site refuses automated reads, ONCF's
+  sites fail TLS, and the community ONCF GTFS expired at the end of 2025.
+  - So a small table of daily patterns stands in: Al Boraq Tanger <-> Kenitra <-> Rabat <->
+    Casablanca hourly 06:00-21:00 (2h10, seat61); Baleària Algeciras <-> Tanger Med every 3 h
+    (1h30) and Tarifa <-> Tanger Ville every 2 h (1 h).
+  - Imported as the `estimated` feed. Local times are converted per date through tzdata. Note:
+    tzdata 2026.6 has Morocco on UTC+0 all year since 2026-09-20.
+  - Every carrier says "(estimated timetable)" and the app shows a note. Rebuilt for today - 7 days
+    to + 400 days.
+  - Replace it with real data when available: the developer chose to defer Morocco (2026-12-15).
+    FerryhAPI (Ferryhopper's B2B API) is the candidate for ferries.
+
+Measured on 2027-01-15 (in-process, graph build included):
+
+| Search | Time | Corridors | Best option |
+|---|---|---|---|
+| paris -> casablanca (ground) | 2.0 s | via Bayonne > El Pozo, via Bordeaux > Quintana del Puente, then Algeciras > Tanger | FlixBus x3, ferry, Al Boraq: ~189 EUR, 61h55 |
+| paris -> bordeaux / lyon | 1.3 s / 2.4 s | not run | unchanged from M2 |
+
 Kiwi.com already does "virtual interlining": it combines separate tickets across airlines and adds
 its own guarantee. What this project adds is **multi-modal positioning**: train or bus to an
 alternative airport, with the ground leg's cost and time counted. It also keeps self-transfer risk
@@ -299,9 +350,11 @@ as a criterion instead of hiding it.
 
 - **The web app is single-process and unauthenticated.** Caches and budgets are in memory.
   Multiple workers need Redis for both, and a public deployment needs per-client rate limits.
-- **Real mode gaps (M2):**
-  - **Missing operators:** Eurostar (Paris-Brussels/London), Renfe and ONCF aren't in the
-    imported feeds.
+- **Real mode gaps (M2/M3):**
+  - **Missing operators:** Eurostar (Paris-Brussels/London) and Renfe aren't in the imported
+    feeds; ONCF and the Strait ferries are estimated timetables (M3).
+  - **Corridors are ground-only and start on the request date.** A train to Madrid followed by a
+    flight is still only found if Madrid is a one-hub candidate.
   - **No real flights yet:** only Duffel test mode.
   - **Split cities:** Trainline lists some airport stations under their own town (the Orly
     station is in `orly`, not `paris`); a curated city-merge table would fix that.
@@ -309,8 +362,8 @@ as a criterion instead of hiding it.
   - **Speed:** Paris searches take 2-4 s, from one SQLite query per (pair, feed, service date).
     Batching per origin node is the obvious next optimisation.
 
-- **Same-day only.** Legs are fetched for the request date, so an overnight bus the evening before
-  is not found.
+- **Departures on the request date only.** Corridors continue over several days, but nothing
+  departs the evening before.
 - **First and last mile inside a city group are not modelled.** Starting at CDG and starting at
   Gare du Nord are treated as equal.
 - **Single currency per route.** Mixed-currency chains are skipped until FX conversion exists.
@@ -539,3 +592,67 @@ Verdict: **go with changes**. Checked and decided:
 - **Adopted: fares.** The per-km placeholders are in range (Gemini guessing). Always
   `fare_is_estimate`, shown with "≈".
 - **Scope:** the multi-hub engine stays in M3. M2 targets real trains to a hub plus a flight.
+
+### 10. M3 design review, before implementation (Gemini web conversation, relayed by the developer, 2026-12-15)
+
+Verdict: **go with changes**. Decisions:
+- **Adopted: stitch per corridor.** One DFS over the union of all corridors' legs could spend the
+  5,000-route cap on departure-time variants of the first corridor. Each corridor is stitched on
+  its own (same DFS, same pruning), and the fronts are merged and Pareto-filtered again.
+  `max_legs` for corridors: 7.
+- **Adopted: dates per hop from the actual arrivals.** Hop i is queried on the local dates of the
+  arrivals of hop i-1's legs, plus the following day (a missed evening ferry means tomorrow's).
+  Capped by `max_days` (default 4) and a 30 h maximum wait at any connection.
+- **Adopted: corridor diversity.** Yen's K-shortest paths on the group graph, keeping at most 2
+  corridors that share the same last two groups (Bordeaux and Bayonne both feeding
+  Algeciras > Tanger). K = 5, detour bound 1.75x the best static time.
+- **Changed: no flight edges in the corridor graph.** Gemini warned static flight estimates mislead
+  corridor choice. Flights already come from the one-hub planner (hub airports), so corridors are
+  ground and ferry only. That removes the problem rather than tuning it.
+- **Adopted, with a sharper trigger: which planner runs when.**
+  - The one-hub planner always runs.
+  - Corridors run when its front has **no route made only of ground legs** (train, bus, ferry,
+    transfer).
+  - "Front not empty" would be the wrong trigger: with Duffel on, Paris -> Casablanca has flights,
+    so corridors would never run and the ground route would stay hidden.
+  - Paris -> Bordeaux and Paris -> Lyon keep their current behaviour and speed.
+- **Adopted: curated timetables.**
+  - CSV with `valid_from`, `valid_to`, `days`, `source_url`, `checked_on`, `notes`.
+  - Local times are converted per row with zoneinfo (Morocco's Ramadan change comes from tzdata).
+  - Duplicate rows are merged by the existing (depart, arrive, product) leg dedupe.
+  - Rows that can't be verified from the operator's site are left out.
+- **Adopted: 60 min separate-ticket buffer before a ferry.**
+- **Tanger Med port <-> Tanger city:** a curated leg if a published shuttle/bus timetable can be
+  sourced; otherwise the city transfer estimate (now 25 km/h for the first 10 km, 70 km/h beyond).
+- **Scope:**
+  - In: curated ports + Strait ferries + ONCF Tanger-Casablanca, multi-day ground corridors,
+    Paris -> Casablanca end to end, no regression on short trips.
+  - Out: fancy corridor ranking, flight edges in corridors.
+
+### 11. Review of the M3 implementation (Gemini web conversation, relayed by the developer, 2026-12-15)
+
+Verdict: **merge with changes**. Each finding was checked against the code:
+- **Rejected, "[High] Yen bans edges of diversity-rejected paths; use only the chosen ones".** In
+  Yen's algorithm the A set is every path found, accepted or not. Banning only the chosen paths'
+  edges would make each spur search return the rejected path again (dropped as already seen) and
+  miss the next-best alternative from that root. Gemini itself confirmed that the
+  `from_origin + to_dest <= detour x best` pruning is valid.
+- **Rejected, "[High] transfers only between arrival and departure nodes can miss a two-step move
+  inside a city".** The departure set is every node with a direct trip to the next city. The
+  transfer provider links any two nodes of a city (<= 100 km) in one leg, so no two-step move is
+  needed.
+- **Rejected as stated, but a real bug found while checking it, "[Medium] dominance pruning is
+  global, and a past leg prunes the only valid later one".**
+  - As stated it's wrong: `kept` is local to each DFS extension, and past legs are discarded before
+    it runs.
+  - The real problem: the pruning assumes waiting is free, and the new 30 h cap broke that. A later
+    bus with the same price, the only one that makes the next connection within 30 h, was pruned
+    behind an earlier one.
+  - Reproduced by a failing test, then fixed by removing the cap from the DFS (now a warning; the
+    date rule bounds waits).
+- **Adopted as a guard, "[Medium] UTC offset taken at local noon".** It's correct for 06:00-22:00
+  departures, as Gemini agreed. Negative `dep_s` is already handled by the `LEGS_SQL` range query.
+  Patterns departing before 04:00 are now refused, so the assumption can't be broken silently.
+- **Kept as is, "[Low] a corridor with an empty hop returns no legs".** Correct: only complete
+  origin -> destination routes count.
+

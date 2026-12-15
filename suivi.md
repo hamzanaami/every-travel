@@ -4,32 +4,29 @@ Where every-travel stands, what has been done, and what comes next. Keep this fi
 end of each work session. Design rationale lives in [ARCHITECTURE.md](ARCHITECTURE.md); this file
 is the logbook.
 
-_Last updated: 2026-12-14_
+_Last updated: 2026-12-15_
 
 ## Where we are
 
-- **Works end to end on demo data.** Paris -> Casablanca with Lille and Brussels as alternative
-  hubs. Everything else (other cities, real trains and buses) still needs real data.
-- **Two ways to use it:** CLI (`every-travel PAR CAS 2027-01-15`) and a local web app
-  (`every-travel-web`, http://127.0.0.1:8000).
-- **Flights:** mock by default. Duffel works in test mode, which returns the fake airline
-  "Duffel Airways", not real flights.
-- **Tests:** 91 on `main`, 92 once PR #2 is merged. None of them use the network.
+- **Real data in France, Belgium, Spain and Morocco** (places), with real SNCF and FlixBus
+  timetables. Prices of trains and buses are estimates.
+- **Long ground trips work:** Paris -> Casablanca finds Paris -> Bordeaux -> Algeciras -> ferry ->
+  Tanger -> Casablanca over 3 days (~189 EUR, 61h55) in about 2 s. The ferries and Moroccan trains
+  are **estimated timetables** for now (Morocco deferred, 2026-12-15).
+- **Two ways to use it:** CLI and a local web app, each in demo mode (default) or `--real`.
+- **Flights:** Duffel test mode only (fake "Duffel Airways"); no `DUFFEL_ACCESS_TOKEN` yet.
+- **Tests:** 143 core + 16 Gemini server, none using the network.
 
 ### See it yourself
 
 | What | How |
 |---|---|
-| Web app | `uv run every-travel-web`, then open http://127.0.0.1:8000/?from=PAR&to=CAS&date=2027-01-15 |
-| API docs | http://127.0.0.1:8000/docs (blank until PR #2 is merged) |
-| CLI | `uv run every-travel PAR CAS 2027-01-15` (add `--duffel` with a `duffel_test_` token in `.env`) |
+| Build the data (once) | `uv run every-travel-data fetch`, `build-places`, `build-timetables` (~25 s) |
+| Web app, real data | `uv run every-travel-web --real`, then http://127.0.0.1:8000/?from=paris&to=casablanca&date=2027-01-15 |
+| CLI | `uv run every-travel paris casablanca 2027-01-15 --real` |
+| Demo mode | `uv run every-travel-web` / `uv run every-travel PAR CAS 2027-01-15` |
+| API docs | http://127.0.0.1:8000/docs |
 | Tests | `uv run pytest -q` and `uv run --directory tools/gemini-mcp pytest -q` |
-
-On the page:
-- **The three labelled results.** The bus via Lille (EUR 79) is cheapest, the TGV via Lille
-  (EUR 96) is balanced and the Orly flight (EUR 175) is fastest.
-- **Options -> "My time is worth" set to 100.** The balanced label moves to the flight.
-- **Options -> hub radius set to "none".** Only direct flights are left.
 
 ## What has been done
 
@@ -40,7 +37,11 @@ On the page:
 | 3 | Enumeration cap | `1d31639` | `max_routes` bounds the exhaustive search and warns when it is hit |
 | 4 | Duffel flights (test mode) | `452fb5e` | Offers become legs, multi-leg tickets are ridden whole, 429/503 handling, look-to-book cost control, live tokens refused by default |
 | 5 | Web app | `c14d60a`, PR #1 (merged) | FastAPI API + single page (labelled cards, itinerary timeline, shareable links). Caches and budgets are shared between searches, but stats and the call cap belong to each search. Shared Duffel budget of 300 calls/h. Logging |
-| 6 | Fix blank `/docs` | `8c5bb9e`, PR #2 (**open**) | The strict CSP blocked Swagger UI's CDN script; the docs pages are now exempt |
+| 6 | Fix blank `/docs` | PR #2 (merged) | The strict CSP blocked Swagger UI's CDN script; the docs pages are now exempt |
+| 7 | This logbook + Gemini quota rules | PR #3, PR #4 (merged) | `suivi.md`; `CLAUDE.md` rules for the free tier (5/min, 20/day per model) |
+| 8 | M0 + M1: sources and places | PR #5 (merged) | Downloads (Trainline, OurAirports, SNCF, FlixBus); `places.sqlite` with 8,210 cities and 10,023 nodes |
+| 9 | M2: real timetables | PR #6 (merged) | SNCF + FlixBus GTFS in `timetables.sqlite`, `--real` mode, city search box, estimated fares and transfers |
+| 10 | M3: corridors + estimated Morocco | this branch (`claude/m3-corridors`) | Multi-city, multi-day ground search; ferry mode; estimated Strait ferries and ONCF trains |
 
 ### Gemini consultations
 
@@ -54,70 +55,38 @@ Full detail is in ARCHITECTURE.md, "Gemini's input".
 | 4 | Duffel design | **Not held**: quota used up |
 | 5 | Web app design + diff review (gemini-3.5-flash-lite) | No real bug found; 2 regression tests added for the concerns it raised |
 | 6 | Verdict on the web app (Gemini conversation) | "Ship with changes". Adopted: charge the budget inside the semaphore, server-side logging. Rejected after checking: cache aliasing (the cache already returns copies) |
+| 7 | Real-data strategy | Local GTFS + SQLite first, MOTIS later; Travelpayouts estimates + Duffel verification for flights |
+| 8 | Review of M1 (places) | "Merge with changes": Windows file lock, thread lock, `.part` cleanup adopted; 3 findings rejected with evidence |
+| 9 | M2 design | "Go with changes": FlixBus "local times" claim rejected (times are UTC, verified); airport filter, covering index, materialised calendars adopted |
+| 10 | M3 design | "Go with changes": per-corridor stitching, dates from actual arrivals, tail diversity adopted; corridors trigger on "no ground-only route" instead of "no route" |
+| 11 | M3 code review | "Merge with changes": 2 "High" findings rejected with evidence; checking a third found a real bug (wait cap vs pruning), fixed with a test; night-departure guard added |
 
 ## Open items
 
-- [ ] **Merge PR #2** (the `/docs` fix).
 - [ ] **Owed Gemini reviews:** the search core (#3) and the Duffel design (#4) were never reviewed.
-  The configured model (`gemini-3.8-flash`) has a free tier of 20 requests/day.
-  `gemini-3.5-flash-lite` works as a fallback; `.env` is deliberately left unchanged.
-- [ ] **Test warning:** Starlette says `httpx` with its TestClient is deprecated in favour of
-  `httpx2`. It is harmless today. Check Starlette's docs before switching.
-- [ ] **Duffel offset assumption:** Duffel returns segment times without an offset; we treat them
-  as local airport times. Confirm on the first live test-mode call.
+- [ ] **Real Morocco and ferry data** (deferred): ONCF publishes no open data; FerryhAPI
+  (Ferryhopper's B2B API) is the candidate for Baleària ferries. Until then, estimates.
+- [ ] **Duffel test token** in `.env` to try train -> flight routes.
+- [ ] **Test warning:** Starlette recommends `httpx2` for its TestClient. Harmless today.
+- [ ] **Duffel offset assumption:** confirm on the first test-mode call that segment times are
+  local airport times.
 - [ ] **Rename `stats.legs`?** It counts fetched legs only. Deferred; it would change an API field.
 
 ## Known limits
 
-- All ground data and prices are invented. The page says so in a banner.
-- The search only looks at the requested day, so an overnight bus from the evening before is
-  never found.
+- Train, bus, transfer and ferry prices are estimates; Moroccan trains and ferries are estimated
+  timetables.
+- Missing operators: Eurostar, Renfe (FlixBus covers Spain for now).
+- Searches depart on the requested day only (corridors may continue for up to 4 days).
 - No currency conversion: a route must use one currency.
-- Exhaustive DFS capped by `max_routes`. Real timetables will need a per-pair filter or a smarter
-  search.
-- The web app runs as one process with no auth, so it is local only. More workers would need
-  Redis for caches and budgets.
+- The web app runs as one process with no auth, so it is local only.
 
 ## What we might try next
 
-### Main track: real data (proposal, not started)
-
-The engine only ever asks a provider for the legs from A to B on a date, so real data can come in
-one part at a time:
-
-| Part | Today | Proposed source | Effort |
-|---|---|---|---|
-| Places (stations, airports, city groups) | 11 hand-written nodes | OurAirports + the open Trainline stations dataset | Easy |
-| Reach times ("Lille is 62 min away") | hand-written table | Computed offline from timetables | Medium |
-| Ground legs (trains, buses) | mock timetable | GTFS feeds (SNCF via transport.data.gouv.fr, SNCB) in a local SQLite "direct trips A -> B" index | Medium-hard |
-| Prices | invented | Flights: Duffel. Trains and buses: per-km estimates (no open fare data exists) | Easy |
-
-Proposed milestones for a France + Belgium slice:
-
-1. **M0:** verify the sources: licences (ODbL attribution), download URLs, feed availability.
-2. **M1:** real places. Import into `places.sqlite`, then turn `/api/places` into a search box.
-3. **M2:** `GtfsProvider`. Direct trips per pair, stop -> node matching, fare estimates.
-4. **M3:** computed reach times. Stress-test the search on real data and add the per-pair leg
-   filter (drop a leg that leaves earlier, arrives later and costs more than another).
-5. **Later:** live Duffel for real flights. This costs money, so it is a deliberate decision.
-
-Alternatives considered for ground legs:
-- **A journey-planner API per pair** (SNCF / Navitia): less code, but daily quotas and
-  single-operator coverage.
-- **Self-hosted MOTIS / OTP2:** powerful but heavy, and it duplicates our own stitching.
-
-### Decisions pending (yours)
-
-- **Scope:** France + Belgium first (recommended), or wider?
-- **Ground data:** local GTFS index (recommended), or an API?
-- **Gemini consultation** on this plan before starting, as `CLAUDE.md` requires. Either wait for
-  the quota reset, or paste a brief into a Gemini conversation.
-
-### Smaller ideas
-
-- Departure-time window and "arrive by" in the search form.
-- Search the evening before, to find overnight buses and trains.
-- A map of the route on the result card.
-- FX conversion so routes can mix currencies.
-- Bigger fronts: a sort-based skyline instead of the O(n^2) Pareto filter, and de-duplicating
-  routes that are effectively the same.
+- **Real flights in corridors' place:** a Duffel test token first; Travelpayouts cached prices for
+  estimates, Duffel live to confirm a shortlist (a cost decision).
+- **More operators:** Eurostar and Renfe GTFS (Madrid -> Algeciras by train).
+- **Speed:** Paris searches take 1-3 s; batch the SQLite queries per origin node.
+- **Departure window and "arrive by"** in the search form; searching from the evening before.
+- **Real Morocco data** when a source exists (see open items).
+- **Later:** MOTIS for ground routing once the corridor approach shows its limits.

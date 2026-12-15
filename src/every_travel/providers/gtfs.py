@@ -32,8 +32,11 @@ RATES: dict[str, tuple[float, float]] = {
     "Car TER": (0.08, 0.0),
     "FlixBus": (0.05, 3.0),
     "FlixTrain": (0.05, 3.0),
+    # Estimated feed: Al Boraq 99-224 MAD Tanger-Casablanca (seat61), Strait ferry ~EUR 40 one way.
+    "Al Boraq": (0.045, 0.0),
+    "Ferry": (0.0, 40.0),
 }
-DEFAULT_RATES = {"train": (0.11, 0.0), "bus": (0.08, 0.0)}
+DEFAULT_RATES = {"train": (0.11, 0.0), "bus": (0.08, 0.0), "ferry": (0.0, 40.0)}
 AIRPORT_REACH_EXTRA_MINUTES = 30  # station -> airport inside the reached city
 MAX_GROUND_NODES_PER_GROUP = 2
 # Hubs are for positioning to a flight (M2): only cities with an airport, and not the suburbs a
@@ -95,6 +98,9 @@ class Timetables:
             "service_date": int(service_date.strftime("%Y%m%d")),
         })
 
+    def all_reach(self) -> list[tuple[str, str, int]]:
+        return self._rows("SELECT from_node, to_node, minutes FROM reach")
+
     def reach(self, node_ids: list[str]) -> dict[str, int]:
         """Fastest direct trip in either direction between any of `node_ids` and other nodes."""
         if not node_ids:
@@ -112,11 +118,13 @@ class Timetables:
 
 class GtfsProvider:
     name = "gtfs"
-    modes = frozenset({Mode.TRAIN, Mode.BUS})
+    modes = frozenset({Mode.TRAIN, Mode.BUS, Mode.FERRY})
 
     def __init__(self, timetables: Timetables, places: PlacesCatalog) -> None:
         self.tt = timetables
         self.places = places
+        self._ground: tuple[dict, dict, dict] | None = None
+        self._ground_lock = threading.Lock()
 
     def supports(self, origin: Node, destination: Node) -> bool:
         return origin.id in self.tt.served and destination.id in self.tt.served
@@ -158,6 +166,46 @@ class GtfsProvider:
             if airport_minutes <= max_minutes:
                 out += [(n, airport_minutes) for n in airports]
         return out
+
+    # -- corridor search support (multi-hub ground trips) ----------------------------------------
+
+    def _build_ground(self) -> tuple[dict, dict, dict]:
+        """City graph from the reach table: group -> group -> fastest direct minutes, group
+        coordinates, and the node pairs with a direct trip for each group pair."""
+        with self._ground_lock:
+            if self._ground is not None:
+                return self._ground
+            nodes: dict[str, Node | None] = {}
+
+            def node(node_id: str) -> Node | None:
+                if node_id not in nodes:
+                    nodes[node_id] = self.tt.extra_nodes.get(node_id) or self.places.get_node(node_id)
+                return nodes[node_id]
+
+            graph: dict[str, dict[str, int]] = defaultdict(dict)
+            coords: dict[str, tuple[float, float]] = {}
+            pairs: dict[tuple[str, str], list[tuple[Node, Node]]] = defaultdict(list)
+            for a, b, minutes in self.tt.all_reach():
+                na, nb = node(a), node(b)
+                if na is None or nb is None or na.city_group == nb.city_group:
+                    continue
+                ga, gb = na.city_group, nb.city_group
+                if minutes < graph[ga].get(gb, minutes + 1):
+                    graph[ga][gb] = minutes
+                pairs[(ga, gb)].append((na, nb))
+                coords.setdefault(ga, (na.lat, na.lon))
+                coords.setdefault(gb, (nb.lat, nb.lon))
+            self._ground = (dict(graph), coords, dict(pairs))
+            return self._ground
+
+    async def ground_graph(self) -> tuple[dict[str, dict[str, int]], dict[str, tuple[float, float]]]:
+        graph, coords, _ = await asyncio.to_thread(self._build_ground)
+        return graph, coords
+
+    async def linked_pairs(self, from_group: str, to_group: str) -> list[tuple[Node, Node]]:
+        """(origin node, destination node) pairs with at least one direct trip between the groups."""
+        _, _, pairs = await asyncio.to_thread(self._build_ground)
+        return list(pairs.get((from_group, to_group), ()))
 
     async def search_legs(self, origin: Node, destination: Node, date: dt.date) -> list[Leg]:
         return await asyncio.to_thread(self._legs, origin, destination, date)

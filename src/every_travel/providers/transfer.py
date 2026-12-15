@@ -18,10 +18,17 @@ FIRST = dt.time(5, 0)
 LAST = dt.time(23, 30)
 EVERY_MINUTES = 15
 BASE_MINUTES = 20
-SPEED_KMH = 25.0
+SPEED_KMH = 25.0  # first CITY_KM: streets
+CITY_KM = 10.0
+HIGHWAY_KMH = 70.0  # beyond: a port or airport outside town (Tanger Med is ~30 km out)
 BASE_PRICE = 3.0
 PRICE_PER_KM = 0.60
 MAX_KM = 100.0  # beyond this it isn't a city transfer
+
+
+def transfer_minutes(km: float) -> int:
+    city = min(km, CITY_KM)
+    return round(BASE_MINUTES + city / SPEED_KMH * 60 + (km - city) / HIGHWAY_KMH * 60)
 
 
 class CityTransferProvider:
@@ -48,7 +55,7 @@ class CityTransferProvider:
         if not self.supports(origin, destination):
             return []
         km = haversine_km(origin.lat, origin.lon, destination.lat, destination.lon)
-        duration = dt.timedelta(minutes=round(BASE_MINUTES + km / SPEED_KMH * 60))
+        duration = dt.timedelta(minutes=transfer_minutes(km))
         price = Decimal(max(1, round(BASE_PRICE + PRICE_PER_KM * km)))
         tz = ZoneInfo(origin.timezone)
         legs = []
