@@ -388,6 +388,27 @@ Gemini is advisory only (see `CLAUDE.md`). Claude made each decision below.
   correct. Its one nuance was that a provider swallowing `CancelledError` would leak the call.
   Checked: `DuffelProvider` only catches `httpx` exceptions and `ValueError`.
 
+### 7. Real-data strategy (Gemini web conversation, relayed by the developer, 2026-12-15)
+
+The MCP call hit the daily quota, so the developer pasted the brief into Gemini's web app.
+- **Ground engine:** local GTFS + SQLite first, MOTIS later. Agreed, and the developer chose the
+  same order. Caveat kept: MOTIS does its own multi-modal routing, so adopting it means replacing
+  our DFS stitching for ground legs, not just adding a provider. Keep the `Provider` interface so
+  the GTFS provider can be swapped out.
+- **DFS on dense real graphs** may hit `max_routes` and miss Pareto routes. Plausible, not shown
+  yet: measure on real data before changing the search (per-pair dominance filter first).
+- **Flights:** Travelpayouts cached prices for estimates, Duffel live only to verify a shortlist.
+  Agreed. Adopted the caveats: cached fares can be stale, exclude bags or miss routes, and the
+  partner terms must be checked before any automated polling.
+- **Data traps adopted as requirements for the importer:** read both `calendar.txt` and
+  `calendar_dates.txt`; resolve times with `stop_timezone`, falling back to `agency_timezone`;
+  keep explicit node IDs with a curated crosswalk, never fuzzy name matching; `frequencies.txt`
+  can be ignored for long-distance feeds (verify per feed).
+- **Scope of the first slice:** one corridor with SNCF + FlixBus + places, curated Morocco and
+  ferries, flights via Duffel test mode and estimated fares; SNCB/Renfe and Travelpayouts later.
+  Note: a ground-only Paris -> Casablanca route needs Spain (Renfe or FlixBus), so check FlixBus
+  coverage to Algeciras before deferring Renfe.
+
 ### 8. Review of the places database, M1 (Gemini web conversation, relayed by the developer, 2026-12-15)
 
 Verdict: **merge with changes**. Each finding was checked against the code and the real data:
@@ -397,7 +418,7 @@ Verdict: **merge with changes**. Each finding was checked against the code and t
   - **One SQLite connection shared across threads:** `PlacesCatalog` now serialises every query
     behind a lock (cheap: index lookups).
   - **Failed download left a `.part` file:** now deleted on any error.
-  - **Prefix-search upper bound:** changed `￿` to `\U0010ffff`, so names continuing with any
+  - **Prefix-search upper bound:** changed `\uffff` to `\U0010ffff`, so names continuing with any
     character still match.
   - **Grid longitude span near the poles:** cosine clamp lowered to 0.01 (irrelevant in scope;
     free to fix).

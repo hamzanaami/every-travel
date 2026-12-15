@@ -53,6 +53,8 @@ DUFFEL_CALLS_PER_HOUR = 300
 MOCK_CACHE_TTL_SECONDS = 900.0
 SEARCH_TIMEOUT_SECONDS = 60.0
 
+DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc"})
+
 LABEL_ORDER = (Label.CHEAPEST, Label.FASTEST, Label.BALANCED)
 
 
@@ -238,11 +240,15 @@ def create_app(slots: list[ProviderSlot], notes: list[str] | None = None) -> Fas
     @app.middleware("http")
     async def security_headers(request, call_next):
         response = await call_next(request)
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        )
+        # FastAPI's /docs and /redoc pages load Swagger UI / ReDoc from a CDN and run an inline
+        # script, which the strict policy would block (blank page). They get no CSP; our own
+        # page and the API keep it.
+        if request.url.path not in DOCS_PATHS:
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            )
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response

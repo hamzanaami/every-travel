@@ -61,4 +61,5 @@ Without the token, `--duffel` falls back to mock flights. Live tokens are refuse
 - `tests/`: unit tests (no network).
 - `tools/gemini-mcp/`: local MCP server that gives Claude Code a Gemini second opinion. See its README.
 - `ARCHITECTURE.md`: decisions, data-source reality, Gemini's input.
+- `suivi.md`: status logbook (what's done, open items, what's next).
 - `CLAUDE.md`: working rules for Claude Code in this repo.
